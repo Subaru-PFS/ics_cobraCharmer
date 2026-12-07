@@ -54,9 +54,6 @@ class CobraCoach():
     thetaMode = 1
     phiMode = 2
 
-    thetaModelParameter = 0.088
-    phiModelParameter = 0.072
-
     thetaDtype = np.dtype(dict(names=['center', 'ccwHome', 'cwHome', 'angle'],
                                formats=['c8', 'f4', 'f4', 'f4']))
     phiDtype = np.dtype(dict(names=['center', 'ccwHome', 'cwHome', 'angle'],
@@ -95,8 +92,9 @@ class CobraCoach():
         self.minPhiStepsForScaling = 10
         self.constantThetaSpeed = np.deg2rad(0.06)
         self.constantPhiSpeed = np.deg2rad(0.06)
-        self.thetaModel = SpeedModel(p1=self.thetaModelParameter)
-        self.phiModel = SpeedModel(p1=self.phiModelParameter)
+        # On-time to speed models, shared with self.pfi on connect.
+        self.thetaModel = SpeedModel.forMotor('theta')
+        self.phiModel = SpeedModel.forMotor('phi')
         # How a measured move updates the on-time scale; see calculus.ontimeCorrection.
         # 'damped' corrects a fixed 1/scaleFactor of the error; 'adaptive' weighs the
         # correction by how well the move was measured.
@@ -330,6 +328,8 @@ class CobraCoach():
                                       doLoadModel=False,
                                       logDir=self.runManager.logDir)
         self.pfi.calibModel = self.calibModel
+        self.pfi.thetaModel = self.thetaModel
+        self.pfi.phiModel = self.phiModel
 
         if self.trajectoryMode:
             return

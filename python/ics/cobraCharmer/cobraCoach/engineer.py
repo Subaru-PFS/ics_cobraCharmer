@@ -23,8 +23,8 @@ logging.basicConfig(format="%(asctime)s.%(msecs)03d %(levelno)s %(name)-10s %(me
 logger = logging.getLogger('engineer')
 logger.setLevel(logging.INFO)
 
-thetaModel = SpeedModel(p1=0.09)
-phiModel = SpeedModel(p1=0.07)
+thetaModel = SpeedModel.forMotor('theta')
+phiModel = SpeedModel.forMotor('phi')
 
 move1Dtype = np.dtype(dict(names=['position', 'angle', 'steps', 'ontime', 'fast'],
                            formats=['c16', 'f4', 'i4', 'f4', '?']))
@@ -1473,7 +1473,7 @@ def phiOntimeScan(cIds=None, speed=None, initOntimes=None, steps=10, totalSteps=
         else:
             for ci in range(len(cIds)):
                 ontimes[ci, r, 0, 0] = cal.calculateOntime(ontimes[ci,r-1,0,0], speed/speeds[ci,r-1,0,0],
-                                                           scaling, cc.pfi.phiParameter, cc.pfi.maxPhiOntime)
+                                                           scaling, cc.phiModel, cc.pfi.maxPhiOntime)
         angles[:, r, 0, 0] = cc.phiInfo['angle'][cIds]
         oldOntimes = np.copy(cc.calibModel.motorOntimeSlowFwd2)
 
@@ -1493,13 +1493,13 @@ def phiOntimeScan(cIds=None, speed=None, initOntimes=None, steps=10, totalSteps=
                     speeds[ci, r, 0, j] = cc.moveInfo['movedPhi'][cIds[ci]] / steps
                     if r == 0:
                         ontimes[ci, r, 0, j+1] = cal.calculateOntime(ontimes[ci,r,0,j], speed/speeds[ci,r,0,j],
-                                                                     scaling, cc.pfi.phiParameter, cc.pfi.maxPhiOntime)
+                                                                     scaling, cc.phiModel, cc.pfi.maxPhiOntime)
                     else:
                         k = np.argmin(np.abs(angles[ci,r-1,0,:] - angles[ci,r,0,j+1]))
                         if speeds[ci,r-1,0,k] == 0:
                             k = k - 1
                         ontimes[ci, r, 0, j+1] = cal.calculateOntime(ontimes[ci,r-1,0,k], speed/speeds[ci,r-1,0,k],
-                                                                     scaling, cc.pfi.phiParameter, cc.pfi.maxPhiOntime)
+                                                                     scaling, cc.phiModel, cc.pfi.maxPhiOntime)
 
 #            nowDone[cc.phiInfo['angle'] > limitAngles - tolerance] = True
             if j > 10:
@@ -1533,7 +1533,7 @@ def phiOntimeScan(cIds=None, speed=None, initOntimes=None, steps=10, totalSteps=
         else:
             for ci in range(len(cIds)):
                 ontimes[ci, r, 1, 0] = cal.calculateOntime(ontimes[ci,r-1,1,0], -speed/speeds[ci,r-1,1,0],
-                                                           scaling, cc.pfi.phiParameter, cc.pfi.maxPhiOntime)
+                                                           scaling, cc.phiModel, cc.pfi.maxPhiOntime)
         angles[:, r, 1, 0] = cc.phiInfo['angle'][cIds]
         oldOntimes = np.copy(cc.calibModel.motorOntimeSlowRev2)
 
@@ -1553,13 +1553,13 @@ def phiOntimeScan(cIds=None, speed=None, initOntimes=None, steps=10, totalSteps=
                     speeds[ci, r, 1, j] = cc.moveInfo['movedPhi'][cIds[ci]] / steps
                     if r == 0:
                         ontimes[ci, r, 1, j+1] = cal.calculateOntime(ontimes[ci,r,1,j], -speed/speeds[ci,r,1,j],
-                                                                     scaling, cc.pfi.phiParameter, cc.pfi.maxPhiOntime)
+                                                                     scaling, cc.phiModel, cc.pfi.maxPhiOntime)
                     else:
                         k = np.argmin(np.abs(angles[ci,r-1,1,:] - angles[ci,r,1,j+1]))
                         if speeds[ci,r-1,1,k] == 0:
                             k = k - 1
                         ontimes[ci, r, 1, j+1] = cal.calculateOntime(ontimes[ci,r-1,1,k], -speed/speeds[ci,r-1,1,k],
-                                                                     scaling, cc.pfi.phiParameter, cc.pfi.maxPhiOntime)
+                                                                     scaling, cc.phiModel, cc.pfi.maxPhiOntime)
 
 #            nowDone[cc.phiInfo['angle'] < tolerance] = True
             if j > 10:
@@ -1699,7 +1699,7 @@ def thetaOntimeScan(cIds=None, speed=None, initOntimes=None,
         else:
             for ci in range(len(cIds)):
                 ontimes[ci, r, 0, 0] = cal.calculateOntime(ontimes[ci,r-1,0,0], speed/speeds[ci,r-1,0,0],
-                                                           scaling, cc.pfi.thetaParameter, cc.pfi.maxThetaOntime)
+                                                           scaling, cc.thetaModel, cc.pfi.maxThetaOntime)
         angles[:, r, 0, 0] = cc.thetaInfo['angle'][cIds]
         oldOntimes = np.copy(cc.calibModel.motorOntimeSlowFwd1)
 
@@ -1715,13 +1715,13 @@ def thetaOntimeScan(cIds=None, speed=None, initOntimes=None,
                     speeds[ci, r, 0, j] = cc.moveInfo['movedTheta'][cIds[ci]] / steps
                     if r == 0:
                         ontimes[ci, r, 0, j+1] = cal.calculateOntime(ontimes[ci,r,0,j], speed/speeds[ci,r,0,j],
-                                                                     scaling, cc.pfi.thetaParameter, cc.pfi.maxThetaOntime)
+                                                                     scaling, cc.thetaModel, cc.pfi.maxThetaOntime)
                     else:
                         k = np.argmin(np.abs(angles[ci,r-1,0,:] - angles[ci,r,0,j+1]))
                         if speeds[ci,r-1,0,k] == 0:
                             k = k - 1
                         ontimes[ci, r, 0, j+1] = cal.calculateOntime(ontimes[ci,r-1,0,k], speed/speeds[ci,r-1,0,k],
-                                                                     scaling, cc.pfi.thetaParameter, cc.pfi.maxThetaOntime)
+                                                                     scaling, cc.thetaModel, cc.pfi.maxThetaOntime)
 
 #            nowDone[cc.thetaInfo['angle'] > limitAngles - tolerance] = True
             if j > 10:
@@ -1755,7 +1755,7 @@ def thetaOntimeScan(cIds=None, speed=None, initOntimes=None,
         else:
             for ci in range(len(cIds)):
                 ontimes[ci, r, 1, 0] = cal.calculateOntime(ontimes[ci,r-1,1,0], -speed/speeds[ci,r-1,1,0],
-                                                           scaling, cc.pfi.thetaParameter, cc.pfi.maxThetaOntime)
+                                                           scaling, cc.thetaModel, cc.pfi.maxThetaOntime)
         angles[:, r, 1, 0] = cc.thetaInfo['angle'][cIds]
         oldOntimes = np.copy(cc.calibModel.motorOntimeSlowRev1)
 
@@ -1771,13 +1771,13 @@ def thetaOntimeScan(cIds=None, speed=None, initOntimes=None,
                     speeds[ci, r, 1, j] = cc.moveInfo['movedTheta'][cIds[ci]] / steps
                     if r == 0:
                         ontimes[ci, r, 1, j+1] = cal.calculateOntime(ontimes[ci,r,1,j], -speed/speeds[ci,r,1,j],
-                                                                     scaling, cc.pfi.thetaParameter, cc.pfi.maxThetaOntime)
+                                                                     scaling, cc.thetaModel, cc.pfi.maxThetaOntime)
                     else:
                         k = np.argmin(np.abs(angles[ci,r-1,1,:] - angles[ci,r,1,j+1]))
                         if speeds[ci,r-1,1,k] == 0:
                             k = k - 1
                         ontimes[ci, r, 1, j+1] = cal.calculateOntime(ontimes[ci,r-1,1,k], -speed/speeds[ci,r-1,1,k],
-                                                                     scaling, cc.pfi.thetaParameter, cc.pfi.maxThetaOntime)
+                                                                     scaling, cc.thetaModel, cc.pfi.maxThetaOntime)
 
 #            nowDone[cc.thetaInfo['angle'] < tolerance] = True
             if j > 10:

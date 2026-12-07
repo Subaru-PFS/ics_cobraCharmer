@@ -2,6 +2,7 @@ import numpy as np
 import sep
 from ics.cobraCharmer import pfiDesign
 from ics.cobraCharmer.pfi import PFI
+from ics.cobraCharmer.cobraCoach.speedModel import SpeedModel
 import os
 import sys
 from numpy import inf
@@ -613,20 +614,24 @@ def calculateScale(movedAngle, expectedAngle, scaleFactor=1):
 
     return scale
 
-def calculateOntime(ontime, speedRatio, scaling, modelParameter, maxOntime):
-    """ calculate on-time """
+def calculateOntime(ontime, speedRatio, scaling, speedModel, maxOntime):
+    """ The on-time for the next on-time scan step, rounded to the millisecond.
+
+    Moves the motor speed a damped fraction of the way to speedRatio times its speed at
+    `ontime`: (speedRatio - 1)/scaling + 1, converted through the speed model.  Capped
+    at maxOntime and at 1.5 times `ontime`; a non-positive speedRatio returns `ontime`.
+
+    speedModel : SpeedModel, or a float taken as the knee p1 of one.
+    """
 
     if speedRatio <= 0:
         return ontime
+    if not isinstance(speedModel, SpeedModel):
+        speedModel = SpeedModel(p1=speedModel)
 
-    b0 = modelParameter
-    b1 = ontime
-    a0 = np.sqrt(b1*b1 + b0*b0) - b0
-    a1 = a0*((speedRatio - 1) / scaling + 1) + b0
-
-    r = min(np.sqrt(a1*a1 - b0*b0), maxOntime)
-    if r > b1 * 1.5:
-        r = b1 * 1.5
+    r = min(speedModel.scalingSpeed(ontime, (speedRatio - 1) / scaling + 1), maxOntime)
+    if r > ontime * 1.5:
+        r = ontime * 1.5
     return np.rint(r * 1000.0) / 1000.0
 
 def ontimeCorrection(expectedAngle, movedAngle, mode='damped', scaleFactor=4.0,

@@ -11,6 +11,7 @@ from ics.cobraCharmer import pfiDesign
 from ics.cobraCharmer import fpgaLogger
 
 from ics.cobraCharmer import cobraState
+from ics.cobraCharmer.cobraCoach.speedModel import SpeedModel
 
 reload(pfiDesign)
 reload(func)
@@ -29,10 +30,6 @@ class PFI(object):
     PHI_BEYOND_PI         = targetValidation.PHI_BEYOND_PI  # 1 if phi angle is beyond PI(phi CW limit > PI)
     TOO_CLOSE_TO_CENTER   = targetValidation.TOO_CLOSE_TO_CENTER  # 1 if the position is too close to the center
     TOO_FAR_FROM_CENTER   = targetValidation.TOO_FAR_FROM_CENTER  # 1 if the position is too far from the center
-
-    # on time vs speed model parameters
-    thetaParameter = 0.09
-    phiParameter = 0.07
 
     def __init__(self, fpgaHost='localhost', logDir=None, doConnect=True, doLoadModel=False, debug=False):
         """ Initialize a PFI class
@@ -54,6 +51,9 @@ class PFI(object):
         self.calibModel = None
         self.motorMap = None
         self.ontimeScales = cobraState.motorScales
+        # On-time to speed models; CobraCoach replaces these with its own so both share one.
+        self.thetaModel = SpeedModel.forMotor('theta')
+        self.phiModel = SpeedModel.forMotor('phi')
         self.maxThetaOntime = 0.14
         self.maxPhiOntime = 0.14
         self.maxThetaSteps = 10000
@@ -571,14 +571,8 @@ class PFI(object):
                     ontime = self.calibModel.motorOntimeSlowRev2[cobraId]
             nowOntime = existingScale * ontime
 
-        if motor == 'theta':
-            b0 = self.thetaParameter
-        else:
-            b0 = self.phiParameter
-
-        a0 = np.sqrt(nowOntime*nowOntime + b0*b0) - b0
-        a1 = a0*scale + b0
-        newOntime = np.sqrt(a1*a1 - b0*b0)
+        model = self.thetaModel if motor == 'theta' else self.phiModel
+        newOntime = model.scalingSpeed(nowOntime, scale)
         if not np.isfinite(newOntime):
             self.logger.warn(f'invalid scaling adjustment, give up')
             return 1.0
@@ -595,8 +589,7 @@ class PFI(object):
         if ontimeScale > 2.0:
             self.logger.warn(f'clipping scale adjustment from {ontimeScale} to 2.0')
             ontimeScale = 2.0
-        trueOntime = ontimeScale * ontime
-        trueScale = (np.sqrt(trueOntime*trueOntime + b0*b0) - b0) / a0
+        trueScale = model.speedRatio(nowOntime, ontimeScale * ontime)
 
         cobraState.motorScales[mapId] = ontimeScale
         self.logger.debug(f'adjust {mapId} {existingScale:0.2f} -> {ontimeScale:0.2f}')
@@ -1293,13 +1286,22 @@ class PFI(object):
 
         return cobras
 
-    @classmethod
-    def setModelParameters(cls, thetaParameter=None, phiParameter=None):
-        if thetaParameter is not None:
-            cls.thetaParameter = thetaParameter
-        if phiParameter is not None:
-            cls.phiParameter = phiParameter
+    @property
+    def thetaParameter(self):
+        """ The knee (p1) of the theta on-time to speed model. """
+        return self.thetaModel.p1
 
-    @classmethod
-    def getModelParameters(cls, thetaParameter=None, phiParameter=None):
-        return cls.thetaParameter, cls.phiParameter
+    @property
+    def phiParameter(self):
+        """ The knee (p1) of the phi on-time to speed model. """
+        return self.phiModel.p1
+
+    def setModelParameters(self, thetaParameter=None, phiParameter=None):
+        """ Set the knee (p1) of the theta and/or phi on-time to speed models. """
+        if thetaParameter is not None:
+            self.thetaModel.p1 = thetaParameter
+        if phiParameter is not None:
+            self.phiModel.p1 = phiParameter
+
+    def getModelParameters(self):
+        return self.thetaModel.p1, self.phiModel.p1
