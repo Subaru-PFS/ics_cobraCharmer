@@ -344,7 +344,7 @@ def moveThetaPhi(cIds, thetas, phis, relative=False, local=True,
         True where a cobra's phi move of iteration j is driven at its nominal on-time,
         scale 1.0, and is not used to update the learned phi scale.  The learned scale
         is restored after that move.  If None, every move is scaled as learned.
-    syncArms : bool, optional
+    syncArms : bool or bool array (len(cIds)), optional
         Run each cobra's theta and phi motors in step (CobraCoach._syncArms), so a move
         from the two-step intermediate point follows the straight line to the target
         instead of the default early/late timing's detour.
@@ -393,6 +393,10 @@ def moveThetaPhi(cIds, thetas, phis, relative=False, local=True,
     atThetas = np.zeros(cc.nCobras)
     atPhis = np.zeros(cc.nCobras)
     notDoneMask[cIds] = True
+    syncMask = None
+    if np.any(syncArms):
+        syncMask = np.zeros(cc.nCobras, 'bool')
+        syncMask[cIds] = syncArms
     # INSTRM-2976: farAwayMask is seeded below from the real start-to-target distance
     # (after any homing), not all-True — see the seed just before the convergence loop.
 
@@ -487,7 +491,8 @@ def moveThetaPhi(cIds, thetas, phis, relative=False, local=True,
         with cobraState.unscaled(unscaledIdx, motor='phi'):
             atThetas[notDoneMask], atPhis[notDoneMask] = \
                 cc.moveToAngles(cobras, targetThetas[notDoneMask], targetPhis[notDoneMask],
-                                _thetaFast, _phiFast, True, sync=syncArms)
+                                _thetaFast, _phiFast, True,
+                                sync=syncMask[notDoneMask] if syncMask is not None else False)
 
         atPositions = cc.cobraInfo['position']
         distances = np.abs(atPositions - targets)
@@ -2075,50 +2080,91 @@ def convergenceTestX2(cIds, runs=3, thetaMargin=np.deg2rad(15.0), phiMargin=np.d
     return targets, moves
 
 def moveTwoSteps(cIds, thetas, phis, tries=8, tolerance=0.2, threshold=20.0,
-                 homed=True, newDir=True, plan=True, maxWaves=3, tipRadius=None):
+                 homed=True, newDir=True, plan=True, maxWaves=3, tipRadius=None,
+                 thetaMargin=np.deg2rad(15.0), phiRamp=None, thetaRamp=None, unscaledPhi=None,
+                 noVia=None, beforeFirstStep=None, afterFirstStep=None):
     """ move cobras to target angles with the two-step strategy, planned against collisions
 
     Cobras whose target opens the arms beyond 60 degrees first go to an intermediate
     point (phi at 60 degrees, on the line to the target), then straight out to the
     target with synchronized motors.  With plan, movePlanner.planSecondStep simulates
     that second move and resolves colliding neighbours: some cobras wait at a more
-    folded intermediate point, and the second step's first move is split into
-    waves, each a RUN and an MCS exposure.  The remaining iterations then run for all
-    cobras together, synchronized.
+    folded intermediate point, and the second step's first move is split into waves.
+
+    The moves, each an MCS exposure and one row of the ramp schedules, are:
+        0, 1                      to the intermediate points, unscaled, step limit doubled
+        2 .. 2+nWaves-1           one per wave: the cobras released so far move, the
+                                  ones held for later waves stay put; the cobras making
+                                  the straight move are synchronized, with the doubled
+                                  step limit the plan was made with
+        2+nWaves .. tries-1       every cobra converges, as usual
+    so the waves come out of the convergence iterations: the total stays `tries`.
 
     Parameters
     ----
     cIds : index for the active cobras
     thetas, phis : target local angles (from the CCW hard stops)
-    tries : total number of moves; two go to the intermediate point, one per wave,
-            the rest converge on the targets
+    tries : total number of moves; must be at least 3 + the number of waves
     tolerance : tolerance for target positions in mm
     threshold : using slow motor maps if the distance to the target is below this value
     homed : go home before the first step
     newDir : create a new directory for data or not
-    plan : plan the second step (if False: one wave, intermediate points at 60 degrees)
-    maxWaves : most RUNs for the second step's first move
+    plan : True to plan the second step here, False for one wave with the intermediate
+           points at 60 degrees, or a movePlanner.SecondStepPlan made beforehand (e.g. to
+           report it before anything moves; make it with the same cobras and targets,
+           maxTotalSteps=2*cc.maxTotalSteps, and at most tries - 3 waves)
+    maxWaves : most waves when planning here; also limited to tries - 3
     tipRadius : fibre tip radius for the planner, mm (default: half an arm length)
+    thetaMargin : the minimum theta angles to the theta hard stops
+    phiRamp, thetaRamp, unscaledPhi : (tries, len(cIds)), optional
+        Per-move schedules as moveThetaPhi takes them; row j applies to move j.
+    noVia : bool array (len(cIds)), optional
+        Cobras that go straight to their targets on their own schedule (e.g. to a black
+        dot): no intermediate point, never held, never synchronized.
+    beforeFirstStep, afterFirstStep : callables, optional
+        Called around the two moves to the intermediate points (e.g. to shorten the
+        MCS exposure while the cobras are far from their targets).
 
     Returns
     ----
-    A tuple of (dataPath, atThetas, atPhis, plan).
+    A tuple of (dataPath, atThetas, atPhis, moves, plan); moves is (len(cIds), tries).
     """
     if cc.getMode() != 'normal':
         raise RuntimeError('Switch to normal mode first!!!')
     cIds = np.asarray(cIds, dtype=int)
+    nC = len(cIds)
     thetas = np.asarray(thetas, dtype=float)
     phis = np.asarray(phis, dtype=float)
-    if len(thetas) != len(cIds) or len(phis) != len(cIds):
+    if len(thetas) != nC or len(phis) != nC:
         raise RuntimeError('number of angles must match the number of cobras')
+    if tries < 3:
+        raise RuntimeError('tries must be at least 3')
+    if phiRamp is None:
+        phiRamp = np.zeros((tries, nC))
+    if thetaRamp is None:
+        thetaRamp = np.zeros((tries, nC))
+    if unscaledPhi is None:
+        unscaledPhi = np.zeros((tries, nC), dtype=bool)
+    for name, a in (('phiRamp', phiRamp), ('thetaRamp', thetaRamp), ('unscaledPhi', unscaledPhi)):
+        if np.shape(a) != (tries, nC):
+            raise RuntimeError(f'{name} must have shape {(tries, nC)}, got {np.shape(a)}')
+    noVia = np.zeros(nC, bool) if noVia is None else np.asarray(noVia, dtype=bool)
 
-    if plan:
+    maxWaves = min(maxWaves, tries - 3)
+    if isinstance(plan, movePlanner.SecondStepPlan):
+        secondStep = plan
+        if len(secondStep.waves) > tries - 3:
+            raise RuntimeError(f'{len(secondStep.waves)} waves do not fit in {tries} tries')
+    elif plan and maxWaves >= 1:
         secondStep = movePlanner.planSecondStep(cc, cIds, thetas, phis, tipRadius=tipRadius,
-                                                maxWaves=maxWaves, maxTotalSteps=2 * cc.maxTotalSteps)
+                                                maxWaves=maxWaves, maxTotalSteps=2 * cc.maxTotalSteps,
+                                                noVia=noVia)
     else:
         allThetas, allPhis = np.zeros(cc.nCobras), np.zeros(cc.nCobras)
         allThetas[cIds], allPhis[cIds] = thetas, phis
         viaTh, viaPh, needsVia = movePlanner.viaAngles(cc.calibModel, allThetas, allPhis)
+        needsVia[cIds] &= ~noVia
+        viaTh[~needsVia], viaPh[~needsVia] = allThetas[~needsVia], allPhis[~needsVia]
         thetasVia, phisVia = np.full(cc.nCobras, np.nan), np.full(cc.nCobras, np.nan)
         thetasVia[cIds], phisVia[cIds] = viaTh[cIds], viaPh[cIds]
         secondStep = movePlanner.SecondStepPlan(thetasVia, phisVia,
@@ -2126,40 +2172,62 @@ def moveTwoSteps(cIds, thetas, phis, tries=8, tolerance=0.2, threshold=20.0,
     logger.info(f'two-step move: {secondStep.summary()}')
     for a, b, w in secondStep.unresolved:
         logger.warning(f'Cobras #{a+1} and #{b+1} may collide in wave {w}')
-    nWaves = len(secondStep.waves)
-    if tries < 3 + nWaves:
-        raise RuntimeError(f'tries must be at least {3 + nWaves} for {nWaves} wave(s)')
+    for a, b in secondStep.finalCollisions:
+        logger.warning(f'Cobras #{a+1} and #{b+1} collide at their targets')
+    nWaves = max(len(secondStep.waves), 1)
+
+    # which wave releases each cobra: those held for a later wave stay put until then
+    position = {c: i for i, c in enumerate(cIds)}
+    releasedAt = np.zeros(nC, int)
+    for w, wave in enumerate(secondStep.waves[1:], start=1):
+        releasedAt[[position[c] for c in wave]] = w
+    straightMove = np.zeros(nC, bool)
+    for wave in secondStep.waves:
+        straightMove[[position[c] for c in wave]] = True
+
+    moves = np.zeros((nC, tries), dtype=moveDtype)
+    rows = lambda j0, j1, sel=slice(None): dict(phiRamp=phiRamp[j0:j1, sel], thetaRamp=thetaRamp[j0:j1, sel],
+                                               unscaledPhi=unscaledPhi[j0:j1, sel])
 
     # first step: to the intermediate points, without scaling, allowing longer moves
     _useScaling, _maxSegments, _maxTotalSteps = cc.useScaling, cc.maxSegments, cc.maxTotalSteps
+    if beforeFirstStep is not None:
+        beforeFirstStep()
     cc.useScaling, cc.maxSegments, cc.maxTotalSteps = False, _maxSegments * 2, _maxTotalSteps * 2
     try:
-        dataPath, atThetas, atPhis, _ = \
+        dataPath, atThetas, atPhis, moves[:, :2] = \
             moveThetaPhi(cIds, secondStep.thetasVia[cIds], secondStep.phisVia[cIds],
-                         False, True, tolerance, 2, homed, newDir, False, False, threshold)
+                         False, True, tolerance, 2, homed, newDir, False, False, threshold,
+                         thetaMargin, **rows(0, 2))
     finally:
         cc.useScaling, cc.maxSegments, cc.maxTotalSteps = _useScaling, _maxSegments, _maxTotalSteps
+        if afterFirstStep is not None:
+            afterFirstStep()
 
-    # second step: the planned waves, one synchronized move each, with the step limit
-    # the plan was made with so that each move reaches its target
-    target = dict(zip(cIds, zip(thetas, phis)))
+    # second step, first move: the waves
     cc.maxTotalSteps = _maxTotalSteps * 2
     try:
-        for w, wave in enumerate(secondStep.waves):
-            logger.info(f'second step, wave {w+1}/{nWaves}: {len(wave)} cobras')
-            dataPath, atThetas, atPhis, _ = \
-                moveThetaPhi(wave, [target[c][0] for c in wave], [target[c][1] for c in wave],
-                             False, True, tolerance, 1, False, False, False, False, threshold,
-                             syncArms=True)
+        for w in range(nWaves):
+            sel = releasedAt <= w
+            j = 2 + w
+            logger.info(f'second step, wave {w+1}/{nWaves}: {sel.sum()} cobras released, '
+                        f'{(releasedAt == w).sum() if w else straightMove[sel].sum()} moving straight')
+            dataPath, atThetas, atPhis, moves[sel, j:j+1] = \
+                moveThetaPhi(cIds[sel], thetas[sel], phis[sel], False, True, tolerance, 1, False, False,
+                             False, False, threshold, thetaMargin, **rows(j, j + 1, sel),
+                             syncArms=straightMove[sel])
     finally:
         cc.maxTotalSteps = _maxTotalSteps
 
     # then converge everybody together
-    dataPath, atThetas, atPhis, _ = \
-        moveThetaPhi(cIds, thetas, phis, False, True, tolerance, tries - 2 - nWaves, False, False,
-                     False, False, threshold, syncArms=True)
+    j = 2 + nWaves
+    if j < tries:
+        dataPath, atThetas, atPhis, moves[:, j:] = \
+            moveThetaPhi(cIds, thetas, phis, False, True, tolerance, tries - j, False, False,
+                         False, False, threshold, thetaMargin, **rows(j, tries))
 
-    return dataPath, atThetas, atPhis, secondStep
+    return dataPath, atThetas, atPhis, moves, secondStep
+
 
 def createTrajectory(cIds, thetas, phis, tries=8, twoSteps=False, threshold=20.0, timeStep=10,
                      syncSecondStep=False):

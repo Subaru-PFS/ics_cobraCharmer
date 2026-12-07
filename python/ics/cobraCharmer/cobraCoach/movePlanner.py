@@ -168,7 +168,8 @@ class _Simulator:
 
 
 def planSecondStep(cc, cIds, thetas, phis, tipRadius=None, maxWaves=3, maxRounds=8,
-                   viaPhiDeg=VIA_PHI_DEG, foldPhiDeg=FOLD_PHI_DEG, timeStep=10, maxTotalSteps=None):
+                   viaPhiDeg=VIA_PHI_DEG, foldPhiDeg=FOLD_PHI_DEG, timeStep=10, maxTotalSteps=None,
+                   noVia=None):
     """Plan the two-step move of cobras cIds to local angles (thetas, phis).
 
     Simulates the second step's first move, which carries each cobra from its
@@ -193,6 +194,10 @@ def planSecondStep(cc, cIds, thetas, phis, tipRadius=None, maxWaves=3, maxRounds
         Most simulate-and-resolve rounds.
     viaPhiDeg, foldPhiDeg : float
         Phi (angle between the arms) at the intermediate point, normal and folded.
+    noVia : bool array, same length as cIds, optional
+        Cobras that go straight to their targets on their own schedule (e.g. to a black
+        dot): never given an intermediate point, never held or folded.  They are
+        simulated standing at their targets.
     maxTotalSteps : int, optional
         Step limit for the planned moves; the waves must be run with the same limit.
         Default: twice cc.maxTotalSteps, as the first step uses, so that the first move
@@ -213,7 +218,9 @@ def planSecondStep(cc, cIds, thetas, phis, tipRadius=None, maxWaves=3, maxRounds
     moving = np.zeros(n, bool)
     moving[cIds] = True
     if np.any(moving & ~good):
-        raise RuntimeError(f'bad cobras cannot be planned: {np.flatnonzero(moving & ~good)}')
+        # PFI does not move bad cobras, and where they sit is not known: leave them out
+        logger.warning(f'bad cobras are not planned: {np.flatnonzero(moving & ~good)}')
+        moving &= good
 
     # targets for everybody: commanded cobras go to their targets, others stay where they are
     toTh = cc.cobraInfo['thetaAngle'].astype(float)
@@ -224,13 +231,19 @@ def planSecondStep(cc, cIds, thetas, phis, tipRadius=None, maxWaves=3, maxRounds
     if np.any(good & ~known):
         logger.warning(f'{(good & ~known).sum()} good cobras have unknown angles and are ignored')
 
+    straight = np.zeros(n, bool)
+    if noVia is not None:
+        if len(noVia) != len(cIds):
+            raise RuntimeError('noVia must have one entry per cobra of cIds')
+        straight[cIds] = noVia
+
     viaTh, viaPh, needsVia = viaAngles(m, toTh, toPh, viaPhiDeg)
     foldTh, foldPh, canFold = viaAngles(m, toTh, toPh, foldPhiDeg)
-    needsVia &= moving
+    needsVia &= moving & ~straight
     # any commanded cobra whose target opens the arms beyond foldPhiDeg can wait folded,
     # including one that needs no intermediate point and would otherwise stand still
-    canFold &= moving
-    viaTh[~moving], viaPh[~moving] = toTh[~moving], toPh[~moving]
+    canFold &= moving & ~straight
+    viaTh[~needsVia], viaPh[~needsVia] = toTh[~needsVia], toPh[~needsVia]
 
     I, J = neighbourPairs(m, np.flatnonzero(known))
 

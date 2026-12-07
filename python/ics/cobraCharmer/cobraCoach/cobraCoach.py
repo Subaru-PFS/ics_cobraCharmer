@@ -879,11 +879,11 @@ class CobraCoach():
                         sync=False):
         """ move cobras by the given amount of theta and phi angles
 
-        sync: run each cobra's two motors in step (see _syncArms), so that a move whose
+        sync: bool, or per-cobra bools: run each cobra's two motors in step (see _syncArms), so that a move whose
             theta and phi deltas keep the tip on a line follows that line.  Not
             supported in constant speed mode.
         """
-        if sync and self.constantSpeedMode:
+        if np.any(sync) and self.constantSpeedMode:
             raise RuntimeError('synchronized moves are not supported in constant speed mode')
         if self.constantSpeedMode:
             if self.mmThetaSlow is None or self.mmPhiSlow is None:
@@ -1008,8 +1008,9 @@ class CobraCoach():
                                             fromTheta[c_i], fromPhi[c_i], thetaFast[c_i], phiFast[c_i], self.calibModel)
 
             syncInfo = None
-            if sync:
-                syncInfo = self._syncArms(cIds, thetaSteps, phiSteps, thetaFast, phiFast)
+            if np.any(sync):
+                only = np.broadcast_to(np.asarray(sync, dtype=bool), (len(cobras),))
+                syncInfo = self._syncArms(cIds, thetaSteps, phiSteps, thetaFast, phiFast, only=only)
 
             # send move command
             self.logger.info(f'Finished converting angle to steps, sending command to moveSteps (constantOntime).')
@@ -1076,7 +1077,7 @@ class CobraCoach():
 
         return self.moveInfo['movedTheta'][cIds], self.moveInfo['movedPhi'][cIds]
 
-    def _syncArms(self, cIds, thetaSteps, phiSteps, thetaFast, phiFast):
+    def _syncArms(self, cIds, thetaSteps, phiSteps, thetaFast, phiFast, only=None):
         """ Make each cobra's theta and phi motors run in step; modifies the step arrays.
 
         Both motors are given the larger step count N, and the motor with fewer steps n
@@ -1101,6 +1102,8 @@ class CobraCoach():
             Steps for each cobra at the usual speed.  Replaced in place for synced cobras.
         thetaFast, phiFast : bool arrays
             Fast or slow motor maps.
+        only : bool array, optional
+            Sync only these cobras; the others keep the usual timing.
 
         Returns
         -------
@@ -1113,6 +1116,8 @@ class CobraCoach():
         sync['phiSpeedRatio'] = 1.0
 
         for c_i, cId in enumerate(cIds):
+            if only is not None and not only[c_i]:
+                continue
             nTheta, nPhi = abs(int(thetaSteps[c_i])), abs(int(phiSteps[c_i]))
             if nTheta == 0 or nPhi == 0:
                 continue
