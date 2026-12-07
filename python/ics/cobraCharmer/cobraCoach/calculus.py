@@ -628,6 +628,59 @@ def calculateOntime(ontime, speedRatio, scaling, modelParameter, maxOntime):
         r = b1 * 1.5
     return np.rint(r * 1000.0) / 1000.0
 
+def ontimeCorrection(expectedAngle, movedAngle, mode='damped', scaleFactor=4.0,
+                     ontime=None, speedModel=None, angleNoise=None, speedPrior=0.3):
+    """ On-time correction learned from one move, or None when there is nothing to learn.
+
+    The returned factor multiplies the on-time that was commanded for the move.
+
+    Parameters
+    ----------
+    expectedAngle, movedAngle : float
+        The angle the motor map predicted and the angle measured, in radians.
+    mode : {'damped', 'adaptive'}
+        'damped' applies (r - 1)/scaleFactor + 1 to the on-time, where
+        r = expected/moved: a fixed fraction of the error whatever the move.
+        'adaptive' weighs r by how well the move was measured.  The relative error of
+        the measured angle is sqrt(2)*angleNoise/|moved| (two positions difference
+        into it); with a prior relative speed uncertainty speedPrior the gain is
+        K = speedPrior**2 / (speedPrior**2 + error**2), and the speed is corrected by
+        r**K.  A long, well-measured move corrects nearly all of the error at once, a
+        short one barely any.  The wanted speed ratio is turned into an on-time ratio
+        through speedModel, since speed is not proportional to on-time.
+    scaleFactor : float
+        Damping for 'damped'.
+    ontime : float
+        The on-time commanded for the move, seconds.  'adaptive' only.
+    speedModel : SpeedModel
+        The on-time to speed model of the motor.  'adaptive' only.
+    angleNoise : float
+        Standard deviation of one measured angle, radians.  'adaptive' only.
+    speedPrior : float
+        Prior relative uncertainty of the motor speed.  'adaptive' only.
+    """
+    if not (np.isfinite(expectedAngle) and np.isfinite(movedAngle)) or movedAngle == 0:
+        return None
+    ratio = expectedAngle / movedAngle
+    if ratio <= 0:
+        return None
+
+    if mode == 'damped':
+        return (ratio - 1) / scaleFactor + 1
+    if mode != 'adaptive':
+        raise ValueError(f"mode must be 'damped' or 'adaptive', not {mode}")
+
+    relError = np.sqrt(2) * angleNoise / abs(movedAngle)
+    gain = speedPrior**2 / (speedPrior**2 + relError**2)
+    speedRatio = ratio**gain
+
+    if ontime is None or not np.isfinite(ontime) or ontime <= 0:
+        return speedRatio
+    newOntime = speedModel.toOntime(speedModel.toSpeed(ontime) * speedRatio)
+    if not np.isfinite(newOntime) or newOntime <= 0:
+        return None
+    return newOntime / ontime
+
 def smooth(x, window_len=11, window='hamming'):
     """ smooth the data """
 

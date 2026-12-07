@@ -91,6 +91,12 @@ class CobraCoach():
         self.constantPhiSpeed = np.deg2rad(0.06)
         self.thetaModel = SpeedModel(p1=self.thetaModelParameter)
         self.phiModel = SpeedModel(p1=self.phiModelParameter)
+        # How a measured move updates the on-time scale; see calculus.ontimeCorrection.
+        # 'damped' corrects a fixed 1/scaleFactor of the error; 'adaptive' weighs the
+        # correction by how well the move was measured.
+        self.scalingMode = 'damped'
+        self.positionNoise = 0.005    # mm, one MCS spot position, 'adaptive' only
+        self.speedPrior = 0.3         # relative motor speed uncertainty, 'adaptive' only
 
         # create cobra trajectory
         self.trajectoryMode = trajectoryMode
@@ -141,9 +147,22 @@ class CobraCoach():
         self.connect()
 
     def setScaling(self, enabled=True, thetaScaleFactor=None, phiScaleFactor=None,
-                   minThetaSteps=None, minPhiSteps=None, thetaScaling=None, phiScaling=None):
-        """ enable/disable motor scaling """
+                   minThetaSteps=None, minPhiSteps=None, thetaScaling=None, phiScaling=None,
+                   mode=None, positionNoise=None, speedPrior=None):
+        """ enable/disable motor scaling
+
+        mode : {'damped', 'adaptive'}, how a measured move updates the on-time scale.
+        positionNoise, speedPrior : tuning for 'adaptive'; see calculus.ontimeCorrection.
+        """
         self.useScaling = enabled
+        if mode is not None:
+            if mode not in ('damped', 'adaptive'):
+                raise ValueError(f"mode must be 'damped' or 'adaptive', not {mode}")
+            self.scalingMode = mode
+        if positionNoise is not None:
+            self.positionNoise = positionNoise
+        if speedPrior is not None:
+            self.speedPrior = speedPrior
         if thetaScaleFactor is not None:
             self.thetaScaleFactor = thetaScaleFactor
         if phiScaleFactor is not None:
@@ -249,8 +268,11 @@ class CobraCoach():
 
         self.logger.info(f'Current positions: {np.round(self.cobraInfo["position"],1)}')
         if self.useScaling:
-            self.logger.info(f'Scaling enabled, Scaling Factor: {self.thetaScaleFactor}/{self.phiScaleFactor}, '
+            self.logger.info(f'Scaling enabled, mode: {self.scalingMode}, '
+                             f'Scaling Factor: {self.thetaScaleFactor}/{self.phiScaleFactor}, '
                              f'Min Steps: {self.minThetaStepsForScaling}/{self.minPhiStepsForScaling}')
+            if self.scalingMode == 'adaptive':
+                self.logger.info(f'Position noise: {self.positionNoise} mm, speed prior: {self.speedPrior}')
         else:
             self.logger.info(f'Scaling disabled')
 
@@ -744,25 +766,11 @@ class CobraCoach():
                 self.cobraInfo['thetaAngle'][cId] = angle
                 self.cobraInfo['phiAngle'][cId] = phi
 
-                if self.useScaling and self.mode == self.normalMode:
-                    if measured and self.thetaScaling[cId] and not np.isnan(expectedThetas[c_i]) and not np.isnan(self.moveInfo['movedTheta'][cId]) and abs(tSteps) > self.minThetaStepsForScaling:
-                        direction = 'cw' if expectedThetas[c_i] > 0 else 'ccw'
-                        scale = expectedThetas[c_i] / self.moveInfo['movedTheta'][cId]
-                        if scale < 0:
-                            self.logger.warning(f'Theta scale negative: Cobra#{cId+1}, steps:{tSteps}, angle:{angle}')
-                        else:
-                            scale = (scale - 1) / self.thetaScaleFactor + 1
-                            self.pfi.scaleMotorOntime(cobras[c_i], 'theta', direction, scale)
-#                            self.pfi.scaleMotorOntimeBySpeed(cobras[c_i], 'theta', direction, thetaFast[c_i], scale, self.moveInfo['thetaOntime'][cId])
-                    if measured and self.phiScaling[cId] and not np.isnan(expectedPhis[c_i]) and not np.isnan(self.moveInfo['movedPhi'][cId]) and abs(pSteps) > self.minPhiStepsForScaling:
-                        direction = 'cw' if expectedPhis[c_i] > 0 else 'ccw'
-                        scale = expectedPhis[c_i] / self.moveInfo['movedPhi'][cId]
-                        if scale < 0:
-                            self.logger.warning(f'Phi scale negative: Cobra#{cId+1}, steps:{pSteps}, angle:{phis[cId, 0]}')
-                        else:
-                            scale = (scale - 1) / self.phiScaleFactor + 1
-                            self.pfi.scaleMotorOntime(cobras[c_i], 'phi', direction, scale)
-#                            self.pfi.scaleMotorOntimeBySpeed(cobras[c_i], 'phi', direction, phiFast[c_i], scale, self.moveInfo['phiOntime'][cId])
+                if self.mode == self.normalMode and measured:
+                    self._learnOntimeScale(cobras[c_i], cId, 'theta', expectedThetas[c_i], tSteps,
+                                           np.abs(pos[cId] - self.calibModel.centers[cId]))
+                    self._learnOntimeScale(cobras[c_i], cId, 'phi', expectedPhis[c_i], pSteps,
+                                           self.calibModel.L2[cId])
             else:
                 self.cobraInfo['thetaAngle'][cId] = np.nan
                 self.cobraInfo['phiAngle'][cId] = np.nan
@@ -777,15 +785,9 @@ class CobraCoach():
                 self.moveInfo['movedPhi'][cId] = 0
                 self.thetaInfo['angle'][cId] = angle
 
-                if measured and self.useScaling and self.thetaScaling[cId] and not np.isnan(expectedThetas[c_i]) and abs(tSteps) > self.minThetaStepsForScaling:
-                    direction = 'cw' if expectedThetas[c_i] > 0 else 'ccw'
-                    scale = expectedThetas[c_i] / self.moveInfo['movedTheta'][cId]
-                    if scale < 0:
-                        self.logger.warning(f'scale is negative: Cobra#{cId+1}, steps:{tSteps}, angle:{angle}')
-                    else:
-                        scale = (scale - 1) / self.thetaScaleFactor + 1
-                        self.pfi.scaleMotorOntime(cobras[c_i], 'theta', direction, scale)
-#                        self.pfi.scaleMotorOntimeBySpeed(cobras[c_i], 'theta', direction, thetaFast[c_i], scale, self.moveInfo['thetaOntime'][cId])
+                if measured:
+                    self._learnOntimeScale(cobras[c_i], cId, 'theta', expectedThetas[c_i], tSteps,
+                                           np.abs(pos[cId] - self.thetaInfo['center'][cId]))
 
             elif self.mode == self.phiMode and self.phiInfoIsValid:
                 angle = np.angle(pos[cId] - self.phiInfo['center'][cId]) - self.phiInfo['ccwHome'][cId]
@@ -794,15 +796,57 @@ class CobraCoach():
                 self.moveInfo['movedPhi'][cId] = angle - self.phiInfo['angle'][cId]
                 self.phiInfo['angle'][cId] = angle
 
-                if measured and self.useScaling and self.phiScaling[cId] and not np.isnan(expectedPhis[c_i]) and abs(pSteps) > self.minPhiStepsForScaling:
-                    direction = 'cw' if expectedPhis[c_i] > 0 else 'ccw'
-                    scale = expectedPhis[c_i] / self.moveInfo['movedPhi'][cId]
-                    if scale < 0:
-                        self.logger.warning(f'scale is negative: Cobra#{cId+1}, steps:{pSteps}, angle:{angle}')
-                    else:
-                        scale = (scale - 1) / self.phiScaleFactor + 1
-                        self.pfi.scaleMotorOntime(cobras[c_i], 'phi', direction, scale)
-#                        self.pfi.scaleMotorOntimeBySpeed(cobras[c_i], 'phi', direction, phiFast[c_i], scale, self.moveInfo['phiOntime'][cId])
+                if measured:
+                    self._learnOntimeScale(cobras[c_i], cId, 'phi', expectedPhis[c_i], pSteps,
+                                           np.abs(pos[cId] - self.phiInfo['center'][cId]))
+
+    def _learnOntimeScale(self, cobra, cId, motor, expected, steps, armRadius):
+        """ Learn an on-time scale for one motor from the move just measured.
+
+        Reads the moved angle and commanded on-time from self.moveInfo, so it must be
+        called after the move's moveInfo is filled in.  Does nothing unless scaling is on
+        for this cobra and motor, the move had enough steps, and both angles are known.
+
+        Args
+        ----
+        cobra : `func.Cobra`
+        cId : int
+            Cobra index into the calibration product.
+        motor : {'theta', 'phi'}
+        expected : float
+            The angle the motor map predicted, radians.
+        steps : int
+            Steps commanded for this motor.
+        armRadius : float
+            Distance from the rotation centre to the measured spot, for turning
+            positionNoise into an angle noise in 'adaptive' mode.
+        """
+        if motor == 'theta':
+            enabled, minSteps = self.thetaScaling[cId], self.minThetaStepsForScaling
+            scaleFactor, model = self.thetaScaleFactor, self.thetaModel
+        else:
+            enabled, minSteps = self.phiScaling[cId], self.minPhiStepsForScaling
+            scaleFactor, model = self.phiScaleFactor, self.phiModel
+        if not (self.useScaling and enabled) or abs(steps) <= minSteps:
+            return
+
+        moved = self.moveInfo[f'moved{motor.capitalize()}'][cId]
+        if not (np.isfinite(expected) and np.isfinite(moved)) or moved == 0:
+            return
+        if expected / moved < 0:
+            self.logger.warning(f'{motor} scale negative: Cobra#{cId+1}, steps:{steps}, '
+                                f'expected:{expected:0.4f}, moved:{moved:0.4f}')
+            return
+
+        angleNoise = self.positionNoise / armRadius if armRadius > 0 else np.inf
+        scale = calculus.ontimeCorrection(expected, moved, mode=self.scalingMode,
+                                          scaleFactor=scaleFactor,
+                                          ontime=self.moveInfo[f'{motor}Ontime'][cId],
+                                          speedModel=model, angleNoise=angleNoise,
+                                          speedPrior=self.speedPrior)
+        if scale is not None:
+            direction = 'cw' if expected > 0 else 'ccw'
+            self.pfi.scaleMotorOntime(cobra, motor, direction, scale)
 
     def moveDeltaAngles(self, cobras, thetaAngles=None, phiAngles=None, thetaFast=False, phiFast=False):
         """ move cobras by the given amount of theta and phi angles """
