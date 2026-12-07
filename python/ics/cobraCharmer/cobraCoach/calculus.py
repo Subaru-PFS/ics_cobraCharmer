@@ -1,6 +1,7 @@
 import numpy as np
 import sep
 from ics.cobraCharmer import pfiDesign
+from ics.cobraCharmer.pfi import PFI
 import os
 import sys
 from numpy import inf
@@ -962,20 +963,9 @@ def calculateSteps(cId, maxSteps, thetaAngle, phiAngle, fromTheta, fromPhi, thet
     toPhi = np.interp(phiFromSteps + phiSteps, phiModel, model.phiOffsets[cId])
     return thetaSteps, phiSteps, toTheta - fromTheta, toPhi - fromPhi
 
-def interpolateSteps(thetaStep, phiStep, maxStep, timeStep):
-    # set delay parameters for safer operation, same logic as in pfi.py
-    if phiStep > 0 and thetaStep < 0:
-        thetaDelay = maxStep + thetaStep
-        phiDelay = maxStep - phiStep
-    elif phiStep > 0 and thetaStep > 0:
-        thetaDelay = 0
-        phiDelay = maxStep - phiStep
-    elif phiStep < 0 and thetaStep < 0:
-        thetaDelay = maxStep + thetaStep
-        phiDelay = 0
-    else:
-        thetaDelay = 0
-        phiDelay = 0
+def interpolateSteps(thetaStep, phiStep, maxStep, timeStep, sync=False):
+    # the RUN timing PFI.moveSteps commands
+    thetaDelay, phiDelay = PFI.stepDelays(thetaStep, phiStep, maxStep, sync=sync)
 
     size = int(np.ceil(maxStep / timeStep))
     thetaSteps = np.zeros(size, int)
@@ -1023,8 +1013,20 @@ def interpolateSteps(thetaStep, phiStep, maxStep, timeStep):
 
     return thetaSteps, phiSteps
 
-def interpolateMoves(cIds, timeStep, thetaAngles, phiAngles, thetaSteps, phiSteps, thetaFast, phiFast, model):
-    """ interpolate a single move  """
+def interpolateMoves(cIds, timeStep, thetaAngles, phiAngles, thetaSteps, phiSteps, thetaFast, phiFast, model,
+                     syncMask=None, thetaSpeedRatios=None, phiSpeedRatios=None):
+    """ interpolate a single move
+
+    syncMask : per-cobra booleans for synchronized moves, as PFI.moveSteps takes.
+    thetaSpeedRatios, phiSpeedRatios : per-cobra speed of each commanded step relative
+        to the motor map, below 1 for a motor slowed down to stay in step.
+    """
+    if syncMask is None:
+        syncMask = np.zeros(len(cIds), bool)
+    if thetaSpeedRatios is None:
+        thetaSpeedRatios = np.ones(len(cIds))
+    if phiSpeedRatios is None:
+        phiSpeedRatios = np.ones(len(cIds))
     thetaT = thetaAngles[:,np.newaxis]
     phiT = phiAngles[:,np.newaxis]
 
@@ -1034,7 +1036,7 @@ def interpolateMoves(cIds, timeStep, thetaAngles, phiAngles, thetaSteps, phiStep
     phiT = np.concatenate((phiT, np.zeros((len(phiT), size))), axis=1)
 
     for c in range(len(thetaAngles)):
-        thetaS, phiS = interpolateSteps(thetaSteps[c], phiSteps[c], maxStep, timeStep)
+        thetaS, phiS = interpolateSteps(thetaSteps[c], phiSteps[c], maxStep, timeStep, sync=syncMask[c])
 
         # Get the integrated step maps for the theta angle
         if thetaSteps[c] >= 0:
@@ -1063,8 +1065,10 @@ def interpolateMoves(cIds, timeStep, thetaAngles, phiAngles, thetaSteps, phiStep
         # Calculate trajectory
         thtStart = np.interp(thetaAngles[c], model.thtOffsets[cIds[c]], thetaModelSteps)
         phiStart = np.interp(phiAngles[c], model.phiOffsets[cIds[c]], phiModelSteps)
-        thetaT[c,1:] = np.interp(np.cumsum(thetaS) + thtStart, thetaModelSteps, model.thtOffsets[cIds[c]])
-        phiT[c,1:] = np.interp(np.cumsum(phiS) + phiStart, phiModelSteps, model.phiOffsets[cIds[c]])
+        thetaT[c,1:] = np.interp(np.cumsum(thetaS) * thetaSpeedRatios[c] + thtStart,
+                                 thetaModelSteps, model.thtOffsets[cIds[c]])
+        phiT[c,1:] = np.interp(np.cumsum(phiS) * phiSpeedRatios[c] + phiStart,
+                               phiModelSteps, model.phiOffsets[cIds[c]])
 
     return thetaT, phiT
 

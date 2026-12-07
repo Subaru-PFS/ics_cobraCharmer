@@ -63,6 +63,12 @@ class CobraCoach():
                              formats=['c8', 'f4', 'f4', 'f4']))
     cobraDtype = np.dtype(dict(names=['position', 'thetaAngle', 'phiAngle', 'detected'],
                                formats=['c8', 'f4', 'f4', '?']))
+    # A synchronized move: both motors of a cobra run the same number of steps, started
+    # together, the one with fewer steps slowed down by lowering its on-time.  See
+    # CobraCoach._syncArms.
+    syncDtype = np.dtype(dict(names=['mask', 'thetaOntimeFactor', 'phiOntimeFactor',
+                                     'thetaSpeedRatio', 'phiSpeedRatio'],
+                              formats=['?', 'f4', 'f4', 'f4', 'f4']))
     moveDtype = np.dtype(dict(names=['thetaSteps', 'movedTheta', 'expectedTheta', 'thetaOntime', 'thetaFast',
                                      'phiSteps', 'movedPhi', 'expectedPhi', 'phiOntime', 'phiFast'],
                               formats=['i4', 'f4', 'f4', 'f4', '?', 'i4', 'f4', 'f4', 'f4', '?']))
@@ -97,6 +103,10 @@ class CobraCoach():
         self.scalingMode = 'damped'
         self.positionNoise = 0.005    # mm, one MCS spot position, 'adaptive' only
         self.speedPrior = 0.3         # relative motor speed uncertainty, 'adaptive' only
+        # A synchronized move never lowers an on-time below this; a cobra that would need
+        # to is moved the usual way.  A guess at where the motors stop running reliably,
+        # just under the ~0.020 the phi slow maps already use: calibrate on the bench.
+        self.minSyncOntime = 0.018
 
         # create cobra trajectory
         self.trajectoryMode = trajectoryMode
@@ -556,7 +566,7 @@ class CobraCoach():
     def moveSteps(self, cobras, thetaSteps, phiSteps, thetaFast=False, phiFast=False,
                   expectedThetas=None, expectedPhis=None, force=False,
                   thetaOntimes=None, phiOntimes=None, nSegments=0,
-                  thetaSpeeds=None, phiSpeeds=None):
+                  thetaSpeeds=None, phiSpeeds=None, sync=None):
         """
         move cobras by the given steps and update current positions
 
@@ -564,7 +574,13 @@ class CobraCoach():
         expectedThetas, expectedPhis: expected theta, phi angles to move
         force: can move both theta/phi arms even in theta/phi mode
         nSegments: number of moves
+        sync: per-cobra syncDtype array from _syncArms for a synchronized move, or None
         """
+        if sync is not None:
+            if nSegments != 0:
+                raise RuntimeError('synchronized moves are not supported for segmented moves')
+            if len(sync) != len(cobras):
+                raise RuntimeError('number of sync entries must match number of cobras')
         if self.mode == self.thetaMode and np.any(phiSteps != 0) and not force:
             raise RuntimeError('Move phi arms in theta mode!')
         elif self.mode == self.phiMode and np.any(thetaSteps != 0) and not force:
@@ -646,7 +662,10 @@ class CobraCoach():
                                                          self.cobraInfo['thetaAngle'][cIds],
                                                          self.cobraInfo['phiAngle'][cIds],
                                                          thetaSteps, phiSteps, thetaFast, phiFast,
-                                                         self.calibModel)
+                                                         self.calibModel,
+                                                         *(() if sync is None else
+                                                           (sync['mask'], sync['thetaSpeedRatio'],
+                                                            sync['phiSpeedRatio'])))
             else:
                 thetaT, phiT = calculus.interpolateSegments(timeStep,
                                                             self.cobraInfo['thetaAngle'][cIds],
@@ -662,7 +681,11 @@ class CobraCoach():
             self.pfi.moveSteps(cobras, thetaSteps, phiSteps,
                                thetaFast=thetaFast, phiFast=phiFast,
                                thetaOntimes=thetaOntimes, phiOntimes=phiOntimes,
-                               trajectoryMode=self.trajectoryMode)
+                               trajectoryMode=self.trajectoryMode,
+                               **({} if sync is None else
+                                  dict(syncMask=sync['mask'],
+                                       thetaOntimeFactors=sync['thetaOntimeFactor'],
+                                       phiOntimeFactors=sync['phiOntimeFactor'])))
         else:
             for n in range(nSegments):
                 
@@ -767,10 +790,14 @@ class CobraCoach():
                 self.cobraInfo['phiAngle'][cId] = phi
 
                 if self.mode == self.normalMode and measured:
-                    self._learnOntimeScale(cobras[c_i], cId, 'theta', expectedThetas[c_i], tSteps,
-                                           np.abs(pos[cId] - self.calibModel.centers[cId]))
-                    self._learnOntimeScale(cobras[c_i], cId, 'phi', expectedPhis[c_i], pSteps,
-                                           self.calibModel.L2[cId])
+                    # A motor slowed for a synchronized move ran at an on-time the speed
+                    # model extrapolated to; its error is the model's, not the scale's.
+                    if sync is None or sync['thetaSpeedRatio'][c_i] == 1:
+                        self._learnOntimeScale(cobras[c_i], cId, 'theta', expectedThetas[c_i], tSteps,
+                                               np.abs(pos[cId] - self.calibModel.centers[cId]))
+                    if sync is None or sync['phiSpeedRatio'][c_i] == 1:
+                        self._learnOntimeScale(cobras[c_i], cId, 'phi', expectedPhis[c_i], pSteps,
+                                               self.calibModel.L2[cId])
             else:
                 self.cobraInfo['thetaAngle'][cId] = np.nan
                 self.cobraInfo['phiAngle'][cId] = np.nan
@@ -848,8 +875,16 @@ class CobraCoach():
             direction = 'cw' if expected > 0 else 'ccw'
             self.pfi.scaleMotorOntime(cobra, motor, direction, scale)
 
-    def moveDeltaAngles(self, cobras, thetaAngles=None, phiAngles=None, thetaFast=False, phiFast=False):
-        """ move cobras by the given amount of theta and phi angles """
+    def moveDeltaAngles(self, cobras, thetaAngles=None, phiAngles=None, thetaFast=False, phiFast=False,
+                        sync=False):
+        """ move cobras by the given amount of theta and phi angles
+
+        sync: run each cobra's two motors in step (see _syncArms), so that a move whose
+            theta and phi deltas keep the tip on a line follows that line.  Not
+            supported in constant speed mode.
+        """
+        if sync and self.constantSpeedMode:
+            raise RuntimeError('synchronized moves are not supported in constant speed mode')
         if self.constantSpeedMode:
             if self.mmThetaSlow is None or self.mmPhiSlow is None:
                 raise RuntimeError('Please slow set on-time maps first!')
@@ -972,9 +1007,14 @@ class CobraCoach():
                     calculus.calculateSteps(cIds[c_i], self.maxTotalSteps, thetaAngles[c_i], phiAngles[c_i],
                                             fromTheta[c_i], fromPhi[c_i], thetaFast[c_i], phiFast[c_i], self.calibModel)
 
+            syncInfo = None
+            if sync:
+                syncInfo = self._syncArms(cIds, thetaSteps, phiSteps, thetaFast, phiFast)
+
             # send move command
             self.logger.info(f'Finished converting angle to steps, sending command to moveSteps (constantOntime).')
-            self.moveSteps(cobras, thetaSteps, phiSteps, thetaFast, phiFast, thetaAngles, phiAngles)
+            self.moveSteps(cobras, thetaSteps, phiSteps, thetaFast, phiFast, thetaAngles, phiAngles,
+                           sync=syncInfo)
 
         else:
             # determine the maximum number of required segments
@@ -1036,11 +1076,77 @@ class CobraCoach():
 
         return self.moveInfo['movedTheta'][cIds], self.moveInfo['movedPhi'][cIds]
 
-    def moveToAngles(self, cobras, thetaAngles=None, phiAngles=None, thetaFast=False, phiFast=False, local=True):
+    def _syncArms(self, cIds, thetaSteps, phiSteps, thetaFast, phiFast):
+        """ Make each cobra's theta and phi motors run in step; modifies the step arrays.
+
+        Both motors are given the larger step count N, and the motor with fewer steps n
+        is slowed to n/N of its speed by lowering its on-time through its SpeedModel,
+        so it still covers its angle.  Started together, both motors then cover the same
+        fraction of their angles at every moment: when the deltas are chosen to keep the
+        tip on a line (theta turning half of phi, the other way, for equal arms) the
+        tip follows that line instead of the default early/late timing's detour.
+
+        A cobra is left to the usual timing when one motor does not move, or when the
+        slowed motor would need an on-time below minSyncOntime.
+
+        The slowing is computed against the motor maps at the on-time PFI.moveSteps
+        would command, so the tracking is only as good as those maps: a motor whose
+        speed varies along its angle leaves the line by the same amount.
+
+        Args
+        ----
+        cIds : int array
+            Cobra indices into the calibration product.
+        thetaSteps, phiSteps : arrays
+            Steps for each cobra at the usual speed.  Replaced in place for synced cobras.
+        thetaFast, phiFast : bool arrays
+            Fast or slow motor maps.
+
+        Returns
+        -------
+        A syncDtype array, one entry per cobra.
+        """
+        sync = np.zeros(len(cIds), dtype=self.syncDtype)
+        sync['thetaOntimeFactor'] = 1.0
+        sync['phiOntimeFactor'] = 1.0
+        sync['thetaSpeedRatio'] = 1.0
+        sync['phiSpeedRatio'] = 1.0
+
+        for c_i, cId in enumerate(cIds):
+            nTheta, nPhi = abs(int(thetaSteps[c_i])), abs(int(phiSteps[c_i]))
+            if nTheta == 0 or nPhi == 0:
+                continue
+            nSteps = max(nTheta, nPhi)
+            ratio = min(nTheta, nPhi) / nSteps
+
+            if nTheta < nPhi:
+                motor, steps, fast, model = 'theta', thetaSteps, thetaFast[c_i], self.thetaModel
+            else:
+                motor, steps, fast, model = 'phi', phiSteps, phiFast[c_i], self.phiModel
+            direction = 'cw' if steps[c_i] > 0 else 'ccw'
+            if ratio < 1:
+                ontime = self.pfi.effectiveOntime(cId, motor, direction, fast)
+                factor = model.toOntime(model.toSpeed(ontime) * ratio) / ontime
+                if not np.isfinite(factor) or factor <= 0:
+                    self.logger.warning(f'Cobra#{cId+1}: cannot slow {motor} to {ratio:0.2f}, not synced')
+                    continue
+                if ontime * factor < self.minSyncOntime:
+                    continue
+                sync[f'{motor}OntimeFactor'][c_i] = factor
+                sync[f'{motor}SpeedRatio'][c_i] = ratio
+                steps[c_i] = np.sign(steps[c_i]) * nSteps
+            sync['mask'][c_i] = True
+
+        self.logger.info(f'Synchronized {sync["mask"].sum()} of {len(cIds)} cobras')
+        return sync
+
+    def moveToAngles(self, cobras, thetaAngles=None, phiAngles=None, thetaFast=False, phiFast=False, local=True,
+                     sync=False):
         """ move cobras to the given theta and phi angles
             If local is True, both theta and phi angles are measured from CCW hard stops,
             otherwise theta angles are in global coordinate and phi angles are
             measured from the phi arms.
+            sync: run each cobra's two motors in step; see moveDeltaAngles.
         """
         if self.mode == self.thetaMode and phiAngles is not None:
             raise RuntimeError('Move phi arms in theta mode!')
@@ -1107,7 +1213,7 @@ class CobraCoach():
         # send the command
         self.logger.info(f'Moving deltaTheta = {deltaTheta}')
         self.logger.info(f'Moving deltaPhi = {deltaPhi}')
-        self.moveDeltaAngles(cobras, deltaTheta, deltaPhi, thetaFast, phiFast)
+        self.moveDeltaAngles(cobras, deltaTheta, deltaPhi, thetaFast, phiFast, sync=sync)
         if local:
             if self.mode == self.thetaMode:
                 return self.thetaInfo['angle'][cIds], np.zeros(len(cobras))

@@ -631,9 +631,53 @@ class PFI(object):
 
         return newOntime
 
+    def calibOntime(self, cobraId, motor, direction, fast):
+        """ The calibrated on-time of one motor map, before any learned scaling. """
+
+        m = self.calibModel
+        if motor == 'theta':
+            if fast:
+                return m.motorOntimeFwd1[cobraId] if direction == 'cw' else m.motorOntimeRev1[cobraId]
+            return m.motorOntimeSlowFwd1[cobraId] if direction == 'cw' else m.motorOntimeSlowRev1[cobraId]
+        if fast:
+            return m.motorOntimeFwd2[cobraId] if direction == 'cw' else m.motorOntimeRev2[cobraId]
+        return m.motorOntimeSlowFwd2[cobraId] if direction == 'cw' else m.motorOntimeSlowRev2[cobraId]
+
+    def effectiveOntime(self, cobraId, motor, direction, fast):
+        """ The on-time moveSteps would command: calibrated, scaled as learned, clipped.
+
+        Read-only: unlike adjustThetaOnTime/adjustPhiOnTime it never rewrites the scale.
+        """
+
+        scale = cobraState.motorScales.get(cobraState.mapId(cobraId, motor, direction), 1.0)
+        maxOntime = self.maxThetaOntime if motor == 'theta' else self.maxPhiOntime
+        return min(self.calibOntime(cobraId, motor, direction, fast) * scale, maxOntime)
+
+    @staticmethod
+    def stepDelays(thetaSteps, phiSteps, maxStep, sync=False):
+        """ Start delays, in steps, of one cobra's theta and phi motors in a RUN.
+
+        By default phi goes in early and out late, and theta goes CW early and CCW
+        late, so the arms stay folded while theta turns.  With sync both motors start
+        together, timed to end with the longest move of the RUN; the caller has made
+        their step counts equal so that they also run together throughout.
+        """
+
+        if sync:
+            delay = maxStep - max(abs(thetaSteps), abs(phiSteps))
+            return delay, delay
+        if phiSteps > 0 and thetaSteps < 0:
+            return maxStep + thetaSteps, maxStep - phiSteps
+        if phiSteps > 0 and thetaSteps > 0:
+            return 0, maxStep - phiSteps
+        if phiSteps < 0 and thetaSteps < 0:
+            return maxStep + thetaSteps, 0
+        return 0, 0
+
     def moveSteps(self, cobras, thetaSteps, phiSteps, waitThetaSteps=None, waitPhiSteps=None,
                   interval=2.5, thetaFast=True, phiFast=True, force=False,
-                  thetaOntimes=None, phiOntimes=None, trajectoryMode=False):
+                  thetaOntimes=None, phiOntimes=None, trajectoryMode=False,
+                  thetaOntimeFactors=None, phiOntimeFactors=None, syncMask=None):
         """ Move cobras with theta and phi steps
 
             thetaSteps: A numpy array with theta steps to go
@@ -646,6 +690,13 @@ class PFI(object):
             force: ignore disabled cobra status
             thetaOntimes: customzied theta on-times
             phiOntimes: customized phi on-times
+            thetaOntimeFactors, phiOntimeFactors: per-cobra factors applied to the
+                on-time after learned scaling, to slow a motor down for a synchronized
+                move.  Never above 1 in practice, so they cannot exceed the maximum
+                on-time.
+            syncMask: per-cobra booleans; where True both motors start together
+                (see stepDelays) instead of the default early/late timing.  Ignored
+                when waitThetaSteps or waitPhiSteps is given.
         """
 
         if len(cobras) != len(thetaSteps):
@@ -672,6 +723,14 @@ class PFI(object):
             raise RuntimeError("number of thetaOntimes must match number of cobras")
         if phiOntimes is not None and len(cobras) != len(phiOntimes):
             raise RuntimeError("number of phiOntimes must match number of cobras")
+        if thetaOntimeFactors is not None and len(cobras) != len(thetaOntimeFactors):
+            raise RuntimeError("number of thetaOntimeFactors must match number of cobras")
+        if phiOntimeFactors is not None and len(cobras) != len(phiOntimeFactors):
+            raise RuntimeError("number of phiOntimeFactors must match number of cobras")
+        if syncMask is None:
+            syncMask = np.zeros(len(cobras), bool)
+        elif len(cobras) != len(syncMask):
+            raise RuntimeError("number of syncMask must match number of cobras")
 
         if len(cobras) == 0:
             self.logger.debug(f'skipping RUN command: no cobras')
@@ -701,46 +760,27 @@ class PFI(object):
                 en = (False, False)
 
             if thetaOntimes is None:
-                if _thetaFast[c_i]:
-                    if dirs1[0] == 'cw':
-                        ontime1 = self.calibModel.motorOntimeFwd1[cobraId]
-                    else:
-                        ontime1 = self.calibModel.motorOntimeRev1[cobraId]
-                else:
-                    if dirs1[0] == 'cw':
-                        ontime1 = self.calibModel.motorOntimeSlowFwd1[cobraId]
-                    else:
-                        ontime1 = self.calibModel.motorOntimeSlowRev1[cobraId]
+                ontime1 = self.calibOntime(cobraId, 'theta', dirs1[0], _thetaFast[c_i])
             else:
                 ontime1 = thetaOntimes[c_i]
             ontime1 = self.adjustThetaOnTime(cobraId, ontime1, fast=_thetaFast[c_i], direction=dirs1[0])
+            if thetaOntimeFactors is not None:
+                ontime1 *= thetaOntimeFactors[c_i]
 
             if phiOntimes is None:
-                if _phiFast[c_i]:
-                    if dirs1[1] == 'cw':
-                        ontime2 = self.calibModel.motorOntimeFwd2[cobraId]
-                    else:
-                        ontime2 = self.calibModel.motorOntimeRev2[cobraId]
-                else:
-                    if dirs1[1] == 'cw':
-                        ontime2 = self.calibModel.motorOntimeSlowFwd2[cobraId]
-                    else:
-                        ontime2 = self.calibModel.motorOntimeSlowRev2[cobraId]
+                ontime2 = self.calibOntime(cobraId, 'phi', dirs1[1], _phiFast[c_i])
             else:
                 ontime2 = phiOntimes[c_i]
             ontime2 = self.adjustPhiOnTime(cobraId, ontime2, fast=_phiFast[c_i], direction=dirs1[1])
+            if phiOntimeFactors is not None:
+                ontime2 *= phiOntimeFactors[c_i]
 
             offtime1 = 0
             offtime2 = 0
             if waitThetaSteps is None and waitPhiSteps is None:
                 # set delay parameters for safer operation
-                if phiSteps[c_i] > 0 and thetaSteps[c_i] < 0:
-                    offtime1 = maxStep + thetaSteps[c_i]
-                    offtime2 = maxStep - phiSteps[c_i]
-                elif phiSteps[c_i] > 0 and thetaSteps[c_i] > 0:
-                    offtime2 = maxStep - phiSteps[c_i]
-                elif phiSteps[c_i] < 0 and thetaSteps[c_i] < 0:
-                    offtime1 = maxStep + thetaSteps[c_i]
+                offtime1, offtime2 = self.stepDelays(thetaSteps[c_i], phiSteps[c_i], maxStep,
+                                                     sync=syncMask[c_i])
             else:
                 # For early-late offsets.
                 if waitThetaSteps is not None:

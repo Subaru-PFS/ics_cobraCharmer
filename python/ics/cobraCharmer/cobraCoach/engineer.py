@@ -313,7 +313,7 @@ def moveThetaPhi(cIds, thetas, phis, relative=False, local=True,
                  tolerance=0.1, tries=6, homed=False,
                  newDir=True, thetaFast=False, phiFast=False,
                  threshold=10.0, thetaMargin=np.deg2rad(15.0),
-                 phiRamp=None, thetaRamp=None, unscaledPhi=None):
+                 phiRamp=None, thetaRamp=None, unscaledPhi=None, syncArms=False):
     """
     move cobras to the target angles
 
@@ -343,6 +343,10 @@ def moveThetaPhi(cIds, thetas, phis, relative=False, local=True,
         True where a cobra's phi move of iteration j is driven at its nominal on-time,
         scale 1.0, and is not used to update the learned phi scale.  The learned scale
         is restored after that move.  If None, every move is scaled as learned.
+    syncArms : bool, optional
+        Run each cobra's theta and phi motors in step (CobraCoach._syncArms), so a move
+        from the two-step intermediate point follows the straight line to the target
+        instead of the default early/late timing's detour.
 
     Returns
     ----
@@ -482,7 +486,7 @@ def moveThetaPhi(cIds, thetas, phis, relative=False, local=True,
         with cobraState.unscaled(unscaledIdx, motor='phi'):
             atThetas[notDoneMask], atPhis[notDoneMask] = \
                 cc.moveToAngles(cobras, targetThetas[notDoneMask], targetPhis[notDoneMask],
-                                _thetaFast, _phiFast, True)
+                                _thetaFast, _phiFast, True, sync=syncArms)
 
         atPositions = cc.cobraInfo['position']
         distances = np.abs(atPositions - targets)
@@ -570,8 +574,12 @@ def convergenceTest(cIds, runs=8,
                     thetaMargin=np.deg2rad(15.0), phiMargin=np.deg2rad(15.0),
                     thetaOffset=0, phiAngle=np.pi*5/6,
                     tries=8, tolerance=0.2, threshold=3.0,
-                    newDir=False, twoSteps=False):
-    """ convergence test, all theta arms in the same global direction  """
+                    newDir=False, twoSteps=False, syncSecondStep=False):
+    """ convergence test, all theta arms in the same global direction
+
+    syncSecondStep: with twoSteps, run the motors in step from the intermediate point
+        (see moveThetaPhi syncArms).
+    """
     cc.connect(False)
     targets = np.zeros((runs, len(cIds), 2))
     moves = np.zeros((runs, len(cIds), tries), dtype=moveDtype)
@@ -617,7 +625,7 @@ def convergenceTest(cIds, runs=8,
             cc.useScaling, cc.maxSegments, cc.maxTotalSteps = _useScaling, _maxSegments, _maxTotalSteps
             dataPath, atThetas, atPhis, moves[i,:,2:] = \
                 moveThetaPhi(cIds, thetas, phis, False, True, tolerance, tries-2, False,
-                             False, False, True, threshold)
+                             False, False, True, threshold, syncArms=syncSecondStep)
 
         else:
             dataPath, atThetas, atPhis, moves[i,:,:] = \
@@ -2065,7 +2073,8 @@ def convergenceTestX2(cIds, runs=3, thetaMargin=np.deg2rad(15.0), phiMargin=np.d
     np.save(dataPath / 'moves', moves)
     return targets, moves
 
-def createTrajectory(cIds, thetas, phis, tries=8, twoSteps=False, threshold=20.0, timeStep=10):
+def createTrajectory(cIds, thetas, phis, tries=8, twoSteps=False, threshold=20.0, timeStep=10,
+                     syncSecondStep=False):
     """ create trajectory objects for given targets
 
         cIds: the cobra index for generating trajectory
@@ -2074,6 +2083,7 @@ def createTrajectory(cIds, thetas, phis, tries=8, twoSteps=False, threshold=20.0
         twoSteps: using one-step or two-steps strategy
         threshold: the threshold for using slow or fast motor maps
         timeStep: timeStep parameter for the trajectory
+        syncSecondStep: with twoSteps, run the motors in step from the intermediate point
     """
     if tries < 3:
         raise ValueError("tries parameter should be larger than 4")
@@ -2116,7 +2126,8 @@ def createTrajectory(cIds, thetas, phis, tries=8, twoSteps=False, threshold=20.0
 
         cc.useScaling, cc.maxSegments, cc.maxTotalSteps = _useScaling, _maxSegments, _maxTotalSteps
         dataPath, atThetas, atPhis, moves[:,2:] = \
-            moveThetaPhi(cIds, thetas, phis, False, True, tolerance, tries-2, False, False, False, True, threshold)
+            moveThetaPhi(cIds, thetas, phis, False, True, tolerance, tries-2, False, False, False, True, threshold,
+                         syncArms=syncSecondStep)
 
     else:
         dataPath, atThetas, atPhis, moves[:,:] = \
