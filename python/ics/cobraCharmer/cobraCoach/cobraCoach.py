@@ -576,7 +576,7 @@ class CobraCoach():
             elif thetaSteps.shape != (nSegments, len(cobras)):
                 raise RuntimeError("number of theta steps must match (nSegments, nCobras)")
             if np.isscalar(phiSteps):
-                phiSteps = np.full(len(cobras), phiSteps)
+                phiSteps = np.full((nSegments, len(cobras)), phiSteps)
             elif phiSteps.shape != (nSegments, len(cobras)):
                 raise RuntimeError("number of phi steps must match (nSegments, nCobras)")
             if thetaOntimes is None:

@@ -367,7 +367,7 @@ def moveThetaPhi(cIds, thetas, phis, relative=False, local=True,
         _thetaFast = np.zeros(cc.nCobras, 'bool')
         _thetaFast[cIds] = thetaFast
         thetaFast = _thetaFast
-    if not isinstance(phiFast, bool) and len(cobras) != len(phiFast):
+    if not isinstance(phiFast, bool) and len(cIds) != len(phiFast):
         raise RuntimeError("number of phiFast must match number of cobras")
     else:
         _phiFast = np.zeros(cc.nCobras, 'bool')
@@ -556,7 +556,7 @@ def movePositions(cIds, targets, tolerance=0.1, tries=6, thetaMarginCCW=0.1, hom
     thetas, phis, flags = cc.pfi.positionsToAngles(cobras, targets)
     valid = (flags[:,0] & cc.pfi.SOLUTION_OK) != 0
     if not np.all(valid):
-        raise RuntimeError(f"Given positions are invalid: {np.where(valid)[0]}")
+        raise RuntimeError(f"Given positions are invalid: {np.asarray(cIds)[~valid]}")
 
     # adjust theta angles that is too closed to the CCW hard stops
     thetas[thetas < thetaMarginCCW] += np.pi*2
