@@ -183,11 +183,11 @@ class CobraCoach():
             self.minPhiStepsForScaling = minPhiSteps
         if thetaScaling is not None:
             if len(thetaScaling) != self.nCobras:
-                ValueError(f'len(thetaScaling) should equal to {self.nCobras}')
+                raise ValueError(f'len(thetaScaling) should equal to {self.nCobras}')
             self.thetaScaling = thetaScaling
         if phiScaling is not None:
             if len(phiScaling) != self.nCobras:
-                ValueError(f'len(phiScaling) should equal to {self.nCobras}')
+                raise ValueError(f'len(phiScaling) should equal to {self.nCobras}')
             self.phiScaling = phiScaling
 
     def _setupCobras(self):

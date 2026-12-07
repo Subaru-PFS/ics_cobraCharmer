@@ -657,10 +657,11 @@ class PFI(object):
     def stepDelays(thetaSteps, phiSteps, maxStep, sync=False):
         """ Start delays, in steps, of one cobra's theta and phi motors in a RUN.
 
-        By default phi goes in early and out late, and theta goes CW early and CCW
-        late, so the arms stay folded while theta turns.  With sync both motors start
-        together, timed to end with the longest move of the RUN; the caller has made
-        their step counts equal so that they also run together throughout.
+        By default phi goes in early and out late, so the arms stay folded while theta
+        turns: theta runs late, ending with the RUN, when phi folds in, and early when
+        phi opens out, except that a CCW theta also runs late then.  With sync both
+        motors start together, timed to end with the longest move of the RUN; the caller
+        has made their step counts equal so that they also run together throughout.
         """
 
         if sync:
@@ -670,8 +671,10 @@ class PFI(object):
             return maxStep + thetaSteps, maxStep - phiSteps
         if phiSteps > 0 and thetaSteps > 0:
             return 0, maxStep - phiSteps
-        if phiSteps < 0 and thetaSteps < 0:
-            return maxStep + thetaSteps, 0
+        if phiSteps < 0:
+            # folding in: theta waits as long as it can, in either direction, so the arm
+            # is not swept round while still open
+            return (maxStep - abs(thetaSteps) if thetaSteps else 0), 0
         return 0, 0
 
     def moveSteps(self, cobras, thetaSteps, phiSteps, waitThetaSteps=None, waitPhiSteps=None,

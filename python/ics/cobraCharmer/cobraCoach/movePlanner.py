@@ -77,20 +77,64 @@ class SecondStepPlan:
 def viaAngles(calibModel, thetas, phis, phiDeg=VIA_PHI_DEG):
     """Intermediate point for every cobra: phi opened to phiDeg, on the line to the target.
 
-    For equal arms the tip direction is theta - phi/2 (up to a constant), so keeping it
-    means theta takes up half of the phi it gives back.  Cobras whose target phi is not
-    beyond phiDeg keep their target.  Theta is clipped at its CW hard stop.
+    The point is on the ray from the cobra centre through its target, at the radius
+    where the arms are phiDeg apart, r = sqrt(L1**2 + L2**2 - 2*L1*L2*cos(phiDeg)), and
+    is solved for its angles exactly.  For equal arms that is theta taking up half of the
+    phi given back; for real, unequal arms the half is only approximate, and the exact
+    solve also never needs clipping at a theta hard stop, which would take the point off
+    the line.  Where the theta range overlaps, the theta nearer the half rule's is used.
+
+    Near theta's CW hard stop the line may only be reachable with theta about a turn
+    away, which would sweep the arm right round on the way out; a point whose theta is
+    more than 30 degrees from the half rule's, or that cannot be solved, falls back to
+    the half rule clipped at the stop, as before.
+
+    Cobras whose target phi is not beyond phiDeg keep their target.
 
     Returns (thetasVia, phisVia, needsVia), all (nCobras,).
     """
-    limitPhi = np.deg2rad(phiDeg) - calibModel.phiIn - np.pi
-    needsVia = phis > limitPhi
+    m = calibModel
+    limitPhi = np.deg2rad(phiDeg) - m.phiIn - np.pi
+    with np.errstate(invalid='ignore'):
+        needsVia = phis > limitPhi
     thetasVia, phisVia = thetas.copy(), phis.copy()
-    phisVia[needsVia] = limitPhi[needsVia]
-    thetaRange = targetValidation.thetaRange(calibModel)
-    thetasVia[needsVia] = np.minimum(thetas[needsVia] + (phis[needsVia] - limitPhi[needsVia]) / 2,
-                                     thetaRange[needsVia])
+    thetaRange = targetValidation.thetaRange(m)
+
+    # the half rule: the approximation, and the fallback
+    idx = np.flatnonzero(needsVia)
+    halfTheta = thetas[idx] + (phis[idx] - limitPhi[idx]) / 2
+    thetasVia[idx] = np.minimum(halfTheta, thetaRange[idx])
+    phisVia[idx] = limitPhi[idx]
+
+    # exact: on the ray through the target, at the radius of phiDeg
+    target = _anglesToPositions(m, idx, thetas[idx], phis[idx])
+    ray = target - m.centers[idx]
+    L1, L2 = m.L1[idx], m.L2[idx]
+    radius = np.sqrt(L1**2 + L2**2 - 2 * L1 * L2 * np.cos(np.deg2rad(phiDeg)))
+    with np.errstate(invalid='ignore', divide='ignore'):
+        via = m.centers[idx] + radius * ray / np.abs(ray)
+    tht, phi, flags = targetValidation.anglesFromPositions(m, idx, via)
+    tht, phi, ok = tht[:, 0], phi[:, 0], (flags[:, 0] & targetValidation.SOLUTION_OK) != 0
+    # theta is solved in [0, 2pi); past the overlap the same direction is also theta + 2pi
+    alt = tht + 2 * np.pi
+    useAlt = (alt <= thetaRange[idx]) & (np.abs(alt - halfTheta) < np.abs(tht - halfTheta))
+    tht = np.where(useAlt, alt, tht)
+    ok &= np.isfinite(tht) & np.isfinite(phi)
+    with np.errstate(invalid='ignore'):
+        ok &= np.abs(tht - halfTheta) < np.deg2rad(30)
+    thetasVia[idx[ok]] = tht[ok]
+    phisVia[idx[ok]] = phi[ok]
+    if not ok.all():
+        logger.info(f'{(~ok).sum()} intermediate points off the line (theta stop), half rule used')
     return thetasVia, phisVia, needsVia
+
+
+def _anglesToPositions(calibModel, idx, thetas, phis):
+    """Fibre positions of cobras idx at local angles (as PFI.anglesToPositions, stateless)."""
+    m = calibModel
+    ang1 = m.tht0[idx] + thetas
+    ang2 = ang1 + phis + m.phiIn[idx]
+    return m.centers[idx] + m.L1[idx] * np.exp(1j * ang1) + m.L2[idx] * np.exp(1j * ang2)
 
 
 def neighbourPairs(calibModel, cobraIdx, maxDistance=NEIGHBOUR_DISTANCE):
