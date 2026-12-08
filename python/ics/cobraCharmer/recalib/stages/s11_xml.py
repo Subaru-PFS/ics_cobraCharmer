@@ -10,7 +10,7 @@ matched to another model, parked fibres and FIBER_REFERENCE (`recalib.xmlwrite`)
         stage: 16_xml
         base: {stage: 06_geometry, file: geometry.xml}    # or a path
         profiles: {stage: 15_select, file: profiles.npz}  # optional: slow maps
-        statusChanges: [[839, brokenTheta], [1726, invisible]]                    # optional
+        statusChanges: [[839, brokenTheta], [1726, [invisible, brokenFiberC]]]    # optional
         matchSpeed:                                       # optional: level of these maps from another XML
           xml: <path>
           maps: {1798: [theta_forward, theta_reverse], 866: [phi_forward, phi_reverse]}
@@ -40,11 +40,11 @@ model = pfiDesign.PFIDesign(base)
 extra = dict(xml=name, base=str(base))
 if xcfg.get('profiles'):
     p = np.load(layout.resolveInput(cfg, xcfg['profiles']))
-    changes = [(int(c), str(f)) for c, f in xcfg.get('statusChanges') or []]
+    changes = [(int(c), [f] if isinstance(f, str) else [str(x) for x in f]) for c, f in xcfg.get('statusChanges') or []]
     extra['mapsReplaced'] = xmlwrite.withMaps(model, {k: p[k] for k in p.files}, statusChanges=changes)
     extra['statusChanges'] = [list(c) for c in changes]
-    for cobraId, flag in changes:
-        print(f'cobra {cobraId}: status {model.status[cobraId - 1]:#06x} ({flag})')
+    for cobraId, flags in changes:
+        print(f'cobra {cobraId}: status {model.status[cobraId - 1]:#06x} ({"|".join(flags)})')
 elif xcfg.get('statusChanges'):
     raise ValueError(f'maps.xml.{name}: statusChanges need profiles')
 if xcfg.get('matchSpeed'):
