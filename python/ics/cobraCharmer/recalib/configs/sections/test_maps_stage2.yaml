@@ -1,0 +1,38 @@
+# Plumbing check of the stage 2 paths of stages 09 and 13 (recovery through PositionsSource, convergence
+# positions from stage 2), on the complete stage 2 of run 2026-11-24_pfsutils-f7dd601 (linked as this
+# run's 02_positions) and a short period.  Outputs are compared with the replica's, not reproduced.
+dataRoot: /home/alefur/devel/claude/fps-recalib-test
+opdbHost: pfsa-db
+pfsUtils: /home/alefur/devel/claude/fps-recalib-deps/pfs_utils-f7dd601
+instdata: /home/alefur/devel/claude/fps-recalib-deps/pfs_instdata-6eeeadc
+mcsActorPython: /software/mhs/products/Linux64/ics_mcsActor/1.10.10a/python
+pixels:
+  name: 2025-11-01_2026-11-24
+run:
+  name: test_maps_stage2
+  camera: canon_50m
+maps:
+  workers: 4
+  recover:
+    stage: 09_recover
+    model: /home/alefur/devel/claude/geomTie/ALL_20261120_01.xml
+    rebuild: /home/alefur/devel/claude/geomTie/outYearRebuild
+    cobraIds: [7, 76, 856]
+    since: 2026-09-01
+    until: 2026-09-30
+    source: stage2
+  convergence:
+    A:
+      stage: 13_convA
+      old: /home/alefur/devel/claude/motormaps2026/ALL_20260627_01.xml
+      new: /home/alefur/devel/claude/motormaps2026/ALL_20261120_01_final.xml
+      first: '20261110'
+      last: '20261112'
+      positions: stage2
+    replicaA:
+      stage: 13_convA_movesNpy
+      old: /home/alefur/devel/claude/motormaps2026/ALL_20260627_01.xml
+      new: /home/alefur/devel/claude/motormaps2026/ALL_20261120_01_final.xml
+      first: '20261110'
+      last: '20261112'
+      positions: movesNpy

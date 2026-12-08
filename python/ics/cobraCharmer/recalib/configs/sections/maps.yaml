@@ -1,0 +1,71 @@
+# Motor maps and the calibration XML (stages 08-17), to merge into a run configuration.
+# Order: s08_maps A, s09_recover, s08_maps B, s11_xml A, s11_xml B, s13_convergence A, s13_convergence B,
+# s15_select, s11_xml final, s11_xml anchors.
+maps:
+  latestSession: '2026-09-06'        # reference session of the maps; others get the 'stale reference' flag
+  workers: 8
+  builds:
+    A:                               # without the recovered scans
+      stage: 08_mapsA
+      model: {stage: 06_geometry, file: geometry.xml}
+      rebuild: {stage: 07_rebuildFinal, file: .}
+    B:                               # with them
+      stage: 10_mapsB
+      model: {stage: 06_geometry, file: geometry.xml}
+      rebuild: {stage: 07_rebuildFinal, file: .}
+      recovered: {stage: 09_recover, file: tables}
+  recover:
+    stage: 09_recover
+    model: {stage: 06_geometry, file: geometry.xml}
+    rebuild: {stage: 07_rebuildFinal, file: .}
+    # cobras whose refused scans are recovered (hand-picked 2026-11-22 from the rebuild's refusals)
+    cobraIds: [7, 76, 856, 1654, 1989, 608, 1194, 2149, 1201, 261, 375, 1509, 1679, 1732, 1963, 2228, 1304,
+               1789, 704, 516, 1507, 204, 1007, 809, 110]
+    since: 2026-01-01
+    until: 2026-11-20
+    source: stage2
+  xml:
+    A:
+      stage: 11_xmlA
+      base: {stage: 06_geometry, file: geometry.xml}
+      profiles: {stage: 08_mapsA, file: profiles.npz}
+    B:
+      stage: 12_xmlB
+      base: {stage: 06_geometry, file: geometry.xml}
+      profiles: {stage: 10_mapsB, file: profiles.npz}
+      statusChanges: &statusChanges   # not OK: they fail in the Oct-Nov 2026 convergences
+        - [49, brokenTheta]
+        - [1730, brokenPhi]
+        - [1726, invisible]
+    final:
+      stage: 16_xml
+      base: {stage: 06_geometry, file: geometry.xml}
+      profiles: {stage: 15_select, file: profiles.npz}
+      statusChanges: *statusChanges
+    anchors:
+      stage: 17_xmlAnchors
+      base: {stage: 16_xml, file: ALL.xml}
+      fiberReference: {stage: 04_anchors, file: anchorRef.csv}
+  convergence:
+    A:
+      stage: 13_convA
+      old: /home/alefur/devel/claude/fps-recalib-deps/pfs_instdata-6eeeadc/data/pfi/modules/ALL/ALL_20260627_01.xml
+      new: {stage: 11_xmlA, file: ALL.xml}
+      first: '20261001'
+      last: '20261122'
+      positions: stage2
+    B:
+      stage: 14_convB
+      old: /home/alefur/devel/claude/fps-recalib-deps/pfs_instdata-6eeeadc/data/pfi/modules/ALL/ALL_20260627_01.xml
+      new: {stage: 12_xmlB, file: ALL.xml}
+      first: '20261001'
+      last: '20261122'
+      positions: stage2
+  select:
+    stage: 15_select
+    buildA: {stage: 08_mapsA, file: .}
+    buildB: {stage: 10_mapsB, file: .}
+    convergenceA: {stage: 13_convA, file: moves.parquet}
+    convergenceB: {stage: 14_convB, file: moves.parquet}
+    margin: 0.005
+    minMoves: 30

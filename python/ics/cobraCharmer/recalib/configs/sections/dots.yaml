@@ -1,0 +1,33 @@
+# Black-dot file (stages 20-27).  Inputs default to the upstream stages; dots.inputs overrides any of
+# positions, pixels, spots, framePeak, crossings, nights, centres, dotFrame, darkPoints, edgeFleet with a
+# path or {stage: NN_name, file: f}.
+dots:
+  since: '2025-11-01 00:00:00'          # s20: visits with a frame taken from then (UTC)
+  workers: 8
+  anchorRef: {stage: 04_anchors, file: anchorRef.csv}
+  anchorClipMm: 0.03                    # s20: per-frame anchor similarity clip
+  minAnchors: 10                        # s20: fewest anchors for a frame's XML frame
+  nominal: /home/alefur/devel/claude/fps-recalib-deps/pfs_instdata-6eeeadc/data/pfi/dot/black_dots_mm-2024-11-05.csv
+  xml: {stage: 06_geometry, file: geometry.xml}   # s24: checks only (theta-axis tie, reach)
+  crossings:
+    sequenceTypes: [phiCrossing, thetaCrossing]
+    since: '2026-01-01'                 # s23: crossing pairs issued from then
+    pairMaxGapHours: 1                  # a theta crossing this soon after a phi crossing makes a pair
+    minRims: 500                        # fewest cobras with a dot run for a crossing to be used
+    minDotPoints: 4                     # rim points (both crossings) for a dot centre
+    dotClipMm: 0.05
+    anchorClipMm: 0.03
+  frame:                                # s24 checks: theta-crossing axes tied to the XML centres
+    axisClipMm: 0.05
+    minSpanDeg: 20.0
+    maxRmsUm: 15.0
+  edge:                                 # s26
+    nearMm: 1.1                         # spots this close to the dot are fitted
+    farMm: 1.0                          # spots further set the fibre's level
+    darkMm: 0.95                        # crossing hidden points this close are added as 0
+    radiiDots: 100                      # dots drawn to fit rIn, rOut together
+    seed: 0
+  file:                                 # s27
+    name: black_dots_mm.csv
+    minEdgePoints: 10
+    maxMoveUm: 200.0
