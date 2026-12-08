@@ -687,9 +687,8 @@ class PFI(object):
             thetaOntimes: customzied theta on-times
             phiOntimes: customized phi on-times
             thetaOntimeFactors, phiOntimeFactors: per-cobra factors applied to the
-                on-time after learned scaling, to slow a motor down for a synchronized
-                move.  Never above 1 in practice, so they cannot exceed the maximum
-                on-time.
+                on-time after learned scaling, to slow a motor down or speed it up for a
+                synchronized move.  The result is still clipped to the maximum on-time.
             syncMask: per-cobra booleans; where True both motors start together
                 (see stepDelays) instead of the default early/late timing.  Ignored
                 when waitThetaSteps or waitPhiSteps is given.
@@ -761,7 +760,7 @@ class PFI(object):
                 ontime1 = thetaOntimes[c_i]
             ontime1 = self.adjustThetaOnTime(cobraId, ontime1, fast=_thetaFast[c_i], direction=dirs1[0])
             if thetaOntimeFactors is not None:
-                ontime1 *= thetaOntimeFactors[c_i]
+                ontime1 = min(ontime1 * thetaOntimeFactors[c_i], self.maxThetaOntime)
 
             if phiOntimes is None:
                 ontime2 = self.calibOntime(cobraId, 'phi', dirs1[1], _phiFast[c_i])
@@ -769,7 +768,7 @@ class PFI(object):
                 ontime2 = phiOntimes[c_i]
             ontime2 = self.adjustPhiOnTime(cobraId, ontime2, fast=_phiFast[c_i], direction=dirs1[1])
             if phiOntimeFactors is not None:
-                ontime2 *= phiOntimeFactors[c_i]
+                ontime2 = min(ontime2 * phiOntimeFactors[c_i], self.maxPhiOntime)
 
             offtime1 = 0
             offtime2 = 0

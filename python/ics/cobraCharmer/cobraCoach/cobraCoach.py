@@ -105,6 +105,10 @@ class CobraCoach():
         # to is moved the usual way.  A guess at where the motors stop running reliably,
         # just under the ~0.020 the phi slow maps already use: calibrate on the bench.
         self.minSyncOntime = 0.018
+        # How a synchronized move shares the speed change between the motors: 0 only
+        # slows the motor with fewer steps, 0.5 speeds the other up as much as it slows
+        # this one (see _syncArms).
+        self.syncBalance = 0.5
 
         # create cobra trajectory
         self.trajectoryMode = trajectoryMode
@@ -790,8 +794,9 @@ class CobraCoach():
                 self.cobraInfo['phiAngle'][cId] = phi
 
                 if self.mode == self.normalMode and measured:
-                    # A motor slowed for a synchronized move ran at an on-time the speed
-                    # model extrapolated to; its error is the model's, not the scale's.
+                    # A motor slowed or sped up for a synchronized move ran at an on-time
+                    # the speed model extrapolated to; its error is the model's, not the
+                    # scale's.
                     if sync is None or sync['thetaSpeedRatio'][c_i] == 1:
                         self._learnOntimeScale(cobras[c_i], cId, 'theta', expectedThetas[c_i], tSteps,
                                                np.abs(pos[cId] - self.calibModel.centers[cId]))
@@ -1080,19 +1085,28 @@ class CobraCoach():
     def _syncArms(self, cIds, thetaSteps, phiSteps, thetaFast, phiFast, only=None):
         """ Make each cobra's theta and phi motors run in step; modifies the step arrays.
 
-        Both motors are given the larger step count N, and the motor with fewer steps n
-        is slowed to n/N of its speed by lowering its on-time through its SpeedModel,
-        so it still covers its angle.  Started together, both motors then cover the same
-        fraction of their angles at every moment: when the deltas are chosen to keep the
-        tip on a line (theta turning half of phi, the other way, for equal arms) the
-        tip follows that line instead of the default early/late timing's detour.
+        A motor with n steps and one with N > n steps, r = n/N, are both given the same
+        step count N' = N * g with g = r**syncBalance: the motor with more steps is sped
+        up by 1/g and the one with fewer slowed to r/g, each through its SpeedModel's
+        on-time, so both still cover their angles.  Started together, both motors then
+        cover the same fraction of their angles at every moment: when the deltas are
+        chosen to keep the tip on a line (theta turning half of phi, the other way, for
+        equal arms) the tip follows that line instead of the default early/late timing's
+        detour.
+
+        syncBalance 0 only slows the motor with fewer steps; 0.5 (the default) shares
+        the change, sqrt(r) each way, which keeps the slowed motor further above the
+        on-times where it stalls and shortens the move.  Where the faster motor would
+        need more than the maximum on-time it is sped up only to that maximum and the
+        other is slowed the rest of the way.
 
         A cobra is left to the usual timing when one motor does not move, or when the
         slowed motor would need an on-time below minSyncOntime.
 
-        The slowing is computed against the motor maps at the on-time PFI.moveSteps
-        would command, so the tracking is only as good as those maps: a motor whose
-        speed varies along its angle leaves the line by the same amount.
+        The speeds are computed against the motor maps at the on-time PFI.moveSteps
+        would command, extrapolated along the SpeedModel, so the tracking is only as
+        good as those: a motor whose speed varies along its angle leaves the line by
+        the same amount.
 
         Args
         ----
@@ -1114,6 +1128,12 @@ class CobraCoach():
         sync['phiOntimeFactor'] = 1.0
         sync['thetaSpeedRatio'] = 1.0
         sync['phiSpeedRatio'] = 1.0
+        models = dict(theta=self.thetaModel, phi=self.phiModel)
+        maxOntimes = dict(theta=self.pfi.maxThetaOntime, phi=self.pfi.maxPhiOntime)
+
+        def ontimeFor(motor, ontime, speedRatio):
+            model = models[motor]
+            return model.toOntime(model.toSpeed(ontime) * speedRatio)
 
         for c_i, cId in enumerate(cIds):
             if only is not None and not only[c_i]:
@@ -1121,25 +1141,48 @@ class CobraCoach():
             nTheta, nPhi = abs(int(thetaSteps[c_i])), abs(int(phiSteps[c_i]))
             if nTheta == 0 or nPhi == 0:
                 continue
-            nSteps = max(nTheta, nPhi)
-            ratio = min(nTheta, nPhi) / nSteps
+            if nTheta == nPhi:
+                sync['mask'][c_i] = True
+                continue
 
             if nTheta < nPhi:
-                motor, steps, fast, model = 'theta', thetaSteps, thetaFast[c_i], self.thetaModel
+                (slow, slowSteps, slowFast), (fast, fastSteps, fastFast) = \
+                    ('theta', thetaSteps, thetaFast[c_i]), ('phi', phiSteps, phiFast[c_i])
             else:
-                motor, steps, fast, model = 'phi', phiSteps, phiFast[c_i], self.phiModel
-            direction = 'cw' if steps[c_i] > 0 else 'ccw'
-            if ratio < 1:
-                ontime = self.pfi.effectiveOntime(cId, motor, direction, fast)
-                factor = model.toOntime(model.toSpeed(ontime) * ratio) / ontime
-                if not np.isfinite(factor) or factor <= 0:
-                    self.logger.warning(f'Cobra#{cId+1}: cannot slow {motor} to {ratio:0.2f}, not synced')
-                    continue
-                if ontime * factor < self.minSyncOntime:
-                    continue
-                sync[f'{motor}OntimeFactor'][c_i] = factor
-                sync[f'{motor}SpeedRatio'][c_i] = ratio
-                steps[c_i] = np.sign(steps[c_i]) * nSteps
+                (slow, slowSteps, slowFast), (fast, fastSteps, fastFast) = \
+                    ('phi', phiSteps, phiFast[c_i]), ('theta', thetaSteps, thetaFast[c_i])
+            nSlow, nFast = abs(int(slowSteps[c_i])), abs(int(fastSteps[c_i]))
+            slowOntime = self.pfi.effectiveOntime(cId, slow, 'cw' if slowSteps[c_i] > 0 else 'ccw', slowFast)
+            fastOntime = self.pfi.effectiveOntime(cId, fast, 'cw' if fastSteps[c_i] > 0 else 'ccw', fastFast)
+
+            # the shared step count, no fewer than the slow motor's own
+            nSteps = max(nSlow, int(round(nFast * (nSlow / nFast) ** self.syncBalance)))
+            fastRatio = nFast / nSteps
+            fastNew = ontimeFor(fast, fastOntime, fastRatio) if fastRatio > 1 else fastOntime
+            if not np.isfinite(fastNew) or fastNew > maxOntimes[fast]:
+                # as fast as the maximum on-time allows, the slow motor makes up the rest
+                fastNew = maxOntimes[fast]
+                model = models[fast]
+                speedUp = model.toSpeed(fastNew) / model.toSpeed(fastOntime)
+                nSteps = max(nSlow, min(nFast, int(np.ceil(nFast / speedUp)))) if speedUp > 1 else nFast
+                fastRatio = nFast / nSteps
+                fastNew = ontimeFor(fast, fastOntime, fastRatio) if fastRatio > 1 else fastOntime
+            slowRatio = nSlow / nSteps
+            slowNew = ontimeFor(slow, slowOntime, slowRatio) if slowRatio < 1 else slowOntime
+
+            if not (np.isfinite(fastNew) and np.isfinite(slowNew) and slowNew > 0
+                    and fastNew <= maxOntimes[fast] * (1 + 1e-9)):
+                self.logger.warning(f'Cobra#{cId+1}: cannot run {slow} at {slowRatio:0.2f} and '
+                                    f'{fast} at {fastRatio:0.2f} of their speeds, not synced')
+                continue
+            if slowNew < self.minSyncOntime:
+                continue
+            sync[f'{slow}OntimeFactor'][c_i] = slowNew / slowOntime
+            sync[f'{slow}SpeedRatio'][c_i] = slowRatio
+            sync[f'{fast}OntimeFactor'][c_i] = fastNew / fastOntime
+            sync[f'{fast}SpeedRatio'][c_i] = fastRatio
+            slowSteps[c_i] = np.sign(slowSteps[c_i]) * nSteps
+            fastSteps[c_i] = np.sign(fastSteps[c_i]) * nSteps
             sync['mask'][c_i] = True
 
         self.logger.info(f'Synchronized {sync["mask"].sum()} of {len(cIds)} cobras')

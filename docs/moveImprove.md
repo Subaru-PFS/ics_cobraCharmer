@@ -59,6 +59,24 @@ and 35% of cobras strayed by more than a tip radius.
 - Result: median deviation from the line drops from 0.82 to 0.12 mm, and cobras off by more than a tip radius drop
   from 35% to 2.4%.
 - Not supported in constant-speed mode or in segmented moves.
+- **Balanced sync** (follow-up commit): `CobraCoach.syncBalance` (default 0.5) shares the speed change between the
+  two motors. Both get `N' = N·r^b` steps with `r = n/N`: the longer motor is sped up by `N/N'` and the shorter one is
+  slowed to `n/N'`, so with `b = 0.5` each changes by about `√r`. `b = 0` is the original behaviour. A motor that would
+  need more than `maxOntime` is sped up only to that limit, and the other motor makes up the rest. `PFI.moveSteps` now
+  clips the on-time after the factor. Neither motor learns from a synced move.
+  - In trajectory mode, with targets on the second step (about 1700 cobras):
+
+    | `syncBalance` | synced | median steps | off by more than a tip radius | colliding pairs, unplanned / planned (3 target sets) |
+    |---|---|---|---|---|
+    | 0 | 94.1% | 1046 | 2.9% | 21 / 4 |
+    | 0.25 | 97.9% | 857 | 0.6% | |
+    | 0.5 | 98.8% | 697 | 0.3% | 14 / 3 |
+
+  - Risk: if the speed model mis-extrapolates, the error is in opposite directions for the two motors. The sped-up
+    motor overshoots and the slowed one lags, so their timing errors add. With a simulated unmodelled on-time offset
+    t₀ ~ |N(0, 0.006)| per motor, the p99 deviation from the line grows from 0.69 mm (`b = 0`) to 1.15 mm (`b = 0.25`)
+    and 2.4 mm (`b = 0.5`). At t₀ ~ |N(0, 0.003)| the difference is small. Data set C below should also test the
+    speed-up direction (ratios 1.25–2) before choosing `b` on hardware.
 
 ### 4. Collision planning for the second step (`e72eed8`, new `movePlanner.py`)
 
@@ -163,7 +181,7 @@ On this branch, more code depends on the model than before:
 | Consumer | What it asks the model | Regime used |
 |---|---|---|
 | `_learnOntimeScale` (adaptive) | on-time that gives speed × r, with r ≈ 0.5–2 | near the calibrated on-time |
-| `_syncArms` | on-time that gives speed × n/N, with n/N often ≈ 0.3–0.5 | **well below calibrated, down to 0.018 ms** |
+| `_syncArms` | on-time that gives speed × n/N' (slowed motor) and × N/N' (sped-up motor); with `syncBalance = 0.5`, ≈ 0.55–0.85 and ≈ 1.2–2 | **below calibrated, down to 0.018 ms, and above it** |
 | `PFI.scaleMotorOntimeBySpeed` | same as adaptive | near calibrated |
 | `phi/thetaOntimeScan` (`calculateOntime`) | damped step toward the target speed | across the whole range |
 
@@ -201,7 +219,7 @@ its mean and compare the shapes across on-time levels. If the shape changes at l
 angle-dependent factor, or a `minSyncOntime` above where the shape breaks.
 
 **C. Direct test of the sync factor.** Command theta-only moves of a fixed angle at the full on-time, then at the
-`_syncArms` factor for ratios 0.25, 0.5 and 0.75, with steps scaled by 1/ratio. Measure the moved angle and compare it
+`_syncArms` factor for ratios 0.25, 0.5 and 0.75, and for the speed-up ratios 1.25, 1.5 and 2, with steps scaled by 1/ratio. Measure the moved angle and compare it
 with the expected angle. This tests the model in the exact way sync uses it, and gives the real `minSyncOntime`: the
 lowest factor at which the moved/expected ratio stays within, say, ±10%.
 
