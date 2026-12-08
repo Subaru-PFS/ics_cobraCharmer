@@ -1,0 +1,2 @@
+#!/bin/sh
+python -m ics.cobraCharmer.motormaps.rebuild "$@"
