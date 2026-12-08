@@ -1,0 +1,83 @@
+# Validation of stages 08-17 against the files that made ALL_20261123_01.xml: every input is the original
+# one (geomTie rebuild and geometry, motormaps2026 outputs, online positions), so each stage's output
+# can be compared with the original's.  pfs_utils is the stack's (w.2026.47: same MCS->PFI output as the
+# w.2026.45/46 the originals ran with), for the opdb source of the recovery.
+dataRoot: /home/alefur/devel/claude/fps-recalib-test
+opdbHost: pfsa-db
+pfsUtils: /work/stack-2026-02-10/conda/envs/lsst-scipipe-12.1.0/share/eups/Linux64/pfs_utils/w.2026.47
+instdata: /home/alefur/devel/claude/fps-recalib-deps/pfs_instdata-6eeeadc
+mcsActorPython: /software/mhs/products/Linux64/ics_mcsActor/1.10.10a/python
+pixels:
+  name: 2025-11-01_2026-11-24
+run:
+  name: test_maps_replica
+  camera: canon_50m
+maps:
+  latestSession: '2026-09-06'
+  workers: 7          # 7 + one convergence stage alongside
+  builds:
+    A:
+      stage: 08_mapsA
+      model: /home/alefur/devel/claude/geomTie/ALL_20261120_01.xml
+      rebuild: /home/alefur/devel/claude/geomTie/outYearRebuild
+    B:
+      stage: 10_mapsB
+      model: /home/alefur/devel/claude/geomTie/ALL_20261120_01.xml
+      rebuild: /home/alefur/devel/claude/geomTie/outYearRebuild
+      recovered: /home/alefur/devel/claude/motormaps2026/outRecover/tables
+  recover:
+    stage: 09_recover
+    model: /home/alefur/devel/claude/geomTie/ALL_20261120_01.xml
+    rebuild: /home/alefur/devel/claude/geomTie/outYearRebuild
+    cobraIds: [7, 76, 856, 1654, 1989, 608, 1194, 2149, 1201, 261, 375, 1509, 1679, 1732, 1963, 2228, 1304,
+               1789, 704, 516, 1507, 204, 1007, 809, 110]
+    since: 2026-01-01
+    until: 2026-11-20
+    source: opdb
+  xml:
+    A:
+      stage: 11_xmlA
+      base: /home/alefur/devel/claude/geomTie/ALL_20261120_01.xml
+      profiles: /home/alefur/devel/claude/motormaps2026/outMaps/profiles.npz
+    B:
+      stage: 12_xmlB
+      base: /home/alefur/devel/claude/geomTie/ALL_20261120_01.xml
+      profiles: {stage: 10_mapsB, file: profiles.npz}
+      statusChanges: &statusChanges
+        - [49, brokenTheta]
+        - [1730, brokenPhi]
+        - [1726, invisible]
+    final:
+      stage: 16_xml
+      base: /home/alefur/devel/claude/geomTie/ALL_20261120_01.xml
+      profiles: {stage: 15_select, file: profiles.npz}
+      statusChanges: *statusChanges
+    anchors:
+      stage: 17_xmlAnchors
+      base: {stage: 16_xml, file: ALL.xml}
+      fiberReference: /home/alefur/devel/claude/geomTie/anchorRef.csv
+  convergence:
+    A:
+      stage: 13_convA
+      old: /home/alefur/devel/claude/motormaps2026/ALL_20260627_01.xml
+      new: {stage: 11_xmlA, file: ALL.xml}
+      first: '20261001'
+      last: '20261122'
+      positions: movesNpy
+      createdBefore: '2026-11-22T18:13:00-10:00'   # when the original ran
+    B:
+      stage: 14_convB
+      old: /home/alefur/devel/claude/motormaps2026/ALL_20260627_01.xml
+      new: {stage: 12_xmlB, file: ALL.xml}
+      first: '20261001'
+      last: '20261122'
+      positions: movesNpy
+      createdBefore: '2026-11-22T18:13:00-10:00'   # when the original ran
+  select:
+    stage: 15_select
+    buildA: /home/alefur/devel/claude/motormaps2026/outMaps
+    buildB: {stage: 10_mapsB, file: .}
+    convergenceA: {stage: 13_convA, file: moves.parquet}
+    convergenceB: {stage: 14_convB, file: moves.parquet}
+    margin: 0.005
+    minMoves: 30

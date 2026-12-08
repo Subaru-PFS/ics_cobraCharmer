@@ -1,0 +1,15 @@
+# Small end-to-end test: two nights around the pfs_utils change of 2026-11-20 (bd7caf0, 15:36 HST).
+dataRoot: /home/alefur/devel/claude/fps-recalib-test
+opdbHost: pfsa-db
+pfsUtils: /home/alefur/devel/claude/fps-recalib-deps/pfs_utils-f7dd601
+instdata: /home/alefur/devel/claude/fps-recalib-deps/pfs_instdata-6eeeadc   # = what mcs runs (its fps.yaml mod aside)
+mcsActorPython: /software/mhs/products/Linux64/ics_mcsActor/1.10.10a/python
+pixels:
+  name: test_20261120-22
+  since: '2026-11-20 00:00:00'   # UTC, mcs_exposure.taken_at
+  until: '2026-11-22 00:00:00'
+  workers: 8
+run:
+  name: test_f7dd601
+  camera: canon_50m
+  workers: 24

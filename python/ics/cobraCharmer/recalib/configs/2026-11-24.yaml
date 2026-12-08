@@ -1,0 +1,16 @@
+# 2026-11-24, first run: pfs_utils f7dd601, instdata boresight for every frame (superseded by
+# 2026-11-24_boresightOpdb.yaml: the current boresight degrades frames taken before 2026-08).
+dataRoot: /home/alefur/devel/claude/fps-recalib-data
+opdbHost: pfsa-db
+pfsUtils: /home/alefur/devel/claude/fps-recalib-deps/pfs_utils-f7dd601
+instdata: /home/alefur/devel/claude/fps-recalib-deps/pfs_instdata-6eeeadc   # = what mcs runs (its fps.yaml mod aside)
+mcsActorPython: /software/mhs/products/Linux64/ics_mcsActor/1.10.10a/python
+pixels:
+  name: 2025-11-01_2026-11-24
+  since: '2025-11-01 00:00:00'   # UTC, mcs_exposure.taken_at
+  until: '2026-11-24 17:00:00'
+  workers: 8
+run:
+  name: 2026-11-24_pfsutils-f7dd601
+  camera: canon_50m
+  workers: 24

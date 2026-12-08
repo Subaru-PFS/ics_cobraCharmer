@@ -1,0 +1,169 @@
+# 2026-12-08, INSTRM-3134 delivery: 2026-12-07_7451_boresightFilled (pfs_utils 7.4.51) with
+# - cobra 49 working: its theta fits kept on the ~291 deg arc cobra 50 leaves it, its maps at its median speed
+#   beyond that arc;
+# - statuses: 839 theta broken, 1726 invisible (49 and 1730 working);
+# - the levels of the eight maps patched in ALL_20261125_01 carried onto the new maps;
+# - every visible fibre's zenith cobraHome position over run 31 (stage 18): Geometry_center of the non-working
+#   cobras and FIBER_REFERENCE of every cobra seen.
+dataRoot: /home/alefur/devel/claude/fps-recalib-data
+opdbHost: pfsa-db
+pfsUtils: /home/alefur/devel/claude/fps-recalib-deps/pfs_utils-f0aee85   # tag 7.4.51 (INSTRM-3074 merged), git clone
+instdata: /home/alefur/devel/claude/fps-recalib-deps/pfs_instdata-6eeeadc   # = what mcs runs (its fps.yaml mod aside)
+mcsActorPython: /software/mhs/products/Linux64/ics_mcsActor/1.10.10a/python
+pixels:
+  name: 2025-11-01_2026-11-24_boresightFilled
+  since: '2025-11-01 00:00:00'   # UTC, mcs_exposure.taken_at
+  until: '2026-11-24 17:00:00'
+  workers: 8
+run:
+  name: 2026-12-08_7451_3134
+  camera: canon_50m
+  boresight: opdb
+  workers: 24
+rebuild:
+  base:                  # scans identified with the model in use, to measure the geometry
+    stage: 03_rebuildBase
+    xml: /home/alefur/devel/claude/fps-recalib-deps/pfs_instdata-6eeeadc/data/pfi/modules/ALL/ALL_20260627_01.xml
+    since: 2026-01-01    # HST dates
+    until: 2026-11-10
+  final:                 # scans identified with the new geometry: the frame tables the maps are fitted on
+    stage: 07_rebuildFinal
+    xml: {stage: 06_geometry, file: geometry.xml}
+    since: 2026-01-01
+    until: 2026-11-20
+acceptPartialArc: [49]   # theta blocked by cobra 50 (phi broken, parked open): ~291 deg in all 17 2026 scans
+anchors:                 # cobras that never move (34 never commanded in 2026-09, minus 50, 821, 1790, 1791, 1836, 2352)
+  cobraIds: [47, 173, 193, 344, 347, 361, 443, 493, 571, 738, 754, 843, 1150, 1208, 1210, 1303, 1460, 1494, 1520,
+             1539, 1580, 1637, 1792, 1825, 1882, 1903, 2053, 2380]
+  referenceVisit: 150025
+scanConfigs:
+  designs: ['thetaPhiScan%', 'cobraHome']
+  rawGlob: /data/raw/2026-*/pfsConfig/pfsConfig-0x*-*.fits
+  untilDay: 2026-11-18   # as the 2026-11-23 calibration
+  workers: 8
+tie:                     # reference scans for the stop angles
+  xml: /home/alefur/devel/claude/fps-recalib-deps/pfs_instdata-6eeeadc/data/pfi/modules/ALL/ALL_20260627_01.xml
+  thetaRuns: ['20260910_003', '20260910_005', '20260910_007']
+  phiRuns: ['20260910_011']
+homeReference:            # stage 18
+  homeTable: /home/alefur/devel/claude/homeFrames/homeFrames_2025-11-01_2026-11-25_v3.csv
+  since: '2026-10-01'
+  until: '2026-11-26'
+  model: {stage: 06_geometry, file: geometry.xml}
+geometry:
+  xml: /home/alefur/devel/claude/fps-recalib-deps/pfs_instdata-6eeeadc/data/pfi/modules/ALL/ALL_20260627_01.xml
+  clipUm: 30
+  minRuns: 8
+  armRangeMm: [2.1, 2.7]
+  maxArmScatterUm: {L1: 50, L2: 15}
+  maxAngleOutlierDeg: 3
+# Black-dot file (stages 20-27).  Inputs default to the upstream stages; dots.inputs overrides any of
+# positions, pixels, spots, framePeak, crossings, nights, centres, dotFrame, darkPoints, edgeFleet with a
+# path or {stage: NN_name, file: f}.
+dots:
+  since: '2025-11-01 00:00:00'          # s20: visits with a frame taken from then (UTC)
+  workers: 8
+  anchorRef: {stage: 04_anchors, file: anchorRef.csv}
+  anchorClipMm: 0.03                    # s20: per-frame anchor similarity clip
+  minAnchors: 10                        # s20: fewest anchors for a frame's XML frame
+  nominal: /home/alefur/devel/claude/fps-recalib-deps/pfs_instdata-6eeeadc/data/pfi/dot/black_dots_mm-2024-11-05.csv
+  xml: {stage: 06_geometry, file: geometry.xml}   # s24: checks only (theta-axis tie, reach)
+  crossings:
+    sequenceTypes: [phiCrossing, thetaCrossing]
+    since: '2026-01-01'                 # s23: crossing pairs issued from then
+    pairMaxGapHours: 1                  # a theta crossing this soon after a phi crossing makes a pair
+    minRims: 500                        # fewest cobras with a dot run for a crossing to be used
+    minDotPoints: 4                     # rim points (both crossings) for a dot centre
+    dotClipMm: 0.05
+    anchorClipMm: 0.03
+  frame:                                # s24 checks: theta-crossing axes tied to the XML centres
+    axisClipMm: 0.05
+    minSpanDeg: 20.0
+    maxRmsUm: 15.0
+  edge:                                 # s26
+    nearMm: 1.1                         # spots this close to the dot are fitted
+    farMm: 1.0                          # spots further set the fibre's level
+    darkMm: 0.95                        # crossing hidden points this close are added as 0
+    radiiDots: 100                      # dots drawn to fit rIn, rOut together
+    seed: 0
+  file:                                 # s27
+    name: black_dots_mm.csv
+    minEdgePoints: 10
+    maxMoveUm: 200.0
+# Motor maps and the calibration XML (stages 08-17), to merge into a run configuration.
+# Order: s08_maps A, s09_recover, s08_maps B, s11_xml A, s11_xml B, s13_convergence A, s13_convergence B,
+# s15_select, s11_xml final, s11_xml anchors.
+maps:
+  latestSession: '2026-09-06'        # reference session of the maps; others get the 'stale reference' flag
+  workers: 8
+  medianOutsideSpan: [49]            # the arc cobra 50 blocks: 49's median measured speed
+  builds:
+    A:                               # without the recovered scans
+      stage: 08_mapsA
+      model: {stage: 06_geometry, file: geometry.xml}
+      rebuild: {stage: 07_rebuildFinal, file: .}
+    B:                               # with them
+      stage: 10_mapsB
+      model: {stage: 06_geometry, file: geometry.xml}
+      rebuild: {stage: 07_rebuildFinal, file: .}
+      recovered: {stage: 09_recover, file: tables}
+  recover:
+    stage: 09_recover
+    model: {stage: 06_geometry, file: geometry.xml}
+    rebuild: {stage: 07_rebuildFinal, file: .}
+    # cobras whose refused scans are recovered (hand-picked 2026-11-22 from the rebuild's refusals)
+    cobraIds: [7, 76, 856, 1654, 1989, 608, 1194, 2149, 1201, 261, 375, 1509, 1679, 1732, 1963, 2228, 1304,
+               1789, 704, 516, 1507, 204, 1007, 809, 110]
+    since: 2026-01-01
+    until: 2026-11-20
+    source: stage2
+  xml:
+    A:
+      stage: 11_xmlA
+      base: {stage: 06_geometry, file: geometry.xml}
+      profiles: {stage: 08_mapsA, file: profiles.npz}
+    B:
+      stage: 12_xmlB
+      base: {stage: 06_geometry, file: geometry.xml}
+      profiles: {stage: 10_mapsB, file: profiles.npz}
+      statusChanges: &statusChanges
+        - [839, brokenTheta]   # theta has not moved since run 31 began (full arcs 2026-09-06..14)
+        - [1726, invisible]    # broken fibre: 0.3 % of its neighbours' flux at home, never seen by MCS
+    final:
+      stage: 16_xml
+      base: {stage: 06_geometry, file: geometry.xml}
+      profiles: {stage: 15_select, file: profiles.npz}
+      statusChanges: *statusChanges
+      matchSpeed:                    # patched by hand in the XML used on the summit from 2026-11-25
+        xml: /home/alefur/devel/claude/fps-recalib-deps/xml/ALL_20261125_01.xml
+        maps: {1798: [theta_forward, theta_reverse], 121: [phi_reverse], 391: [phi_forward],
+               866: [phi_forward, phi_reverse], 1185: [phi_forward, phi_reverse], 1217: [phi_reverse],
+               1483: [phi_reverse], 1507: [phi_forward, phi_reverse]}
+      parkedCentres: {stage: 18_homeReference, file: homeReference.csv}
+    anchors:
+      stage: 17_xmlAnchors
+      base: {stage: 16_xml, file: ALL.xml}
+      fiberReference: {stage: 18_homeReference, file: homeReference.csv}
+  convergence:
+    A:
+      stage: 13_convA
+      old: /home/alefur/devel/claude/fps-recalib-deps/pfs_instdata-6eeeadc/data/pfi/modules/ALL/ALL_20260627_01.xml
+      new: {stage: 11_xmlA, file: ALL.xml}
+      first: '20261001'
+      last: '20261122'
+      positions: stage2
+    B:
+      stage: 14_convB
+      old: /home/alefur/devel/claude/fps-recalib-deps/pfs_instdata-6eeeadc/data/pfi/modules/ALL/ALL_20260627_01.xml
+      new: {stage: 12_xmlB, file: ALL.xml}
+      first: '20261001'
+      last: '20261122'
+      positions: stage2
+  select:
+    stage: 15_select
+    buildA: {stage: 08_mapsA, file: .}
+    buildB: {stage: 10_mapsB, file: .}
+    convergenceA: {stage: 13_convA, file: moves.parquet}
+    convergenceB: {stage: 14_convB, file: moves.parquet}
+    margin: 0.005
+    minMoves: 30
