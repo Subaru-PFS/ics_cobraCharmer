@@ -20,9 +20,10 @@ finds the colliding pairs, and resolves each by changing, for one cobra of the p
 It re-simulates the whole field after every round, since fixing one pair can create a
 conflict with a third cobra, and reports what it could not resolve.
 
-Collision model: the fibre tip is a disc of radius tipRadius (about half an arm
-length).  Two tips collide when closer than 2*tipRadius; a tip hits a neighbour's phi
-arm when within tipRadius of the arm's centreline (the arm's own width is ignored).
+Collision model: as ics_cobraOps CollisionSimulator, which checks the same moves at
+target selection.  Each cobra's phi arm, the segment from its elbow to its fibre tip,
+is a link of radius linkRadius (1 mm); two cobras collide when their links are closer
+than the sum of their radii.  Theta arms are ignored.
 Bad cobras are left out: where they really sit is not known.
 
 Everything is simulated from the motor maps.  Real motor speeds differ, so conflicts
@@ -46,6 +47,7 @@ logger = logging.getLogger('movePlanner')
 VIA_PHI_DEG = 60.0
 FOLD_PHI_DEG = 30.0
 NEIGHBOUR_DISTANCE = 10.0   # mm between centres; the pitch is ~8 mm, the next ring ~14 mm
+LINK_RADIUS = 1.0           # mm; ics_cobraOps CobraGroup.COBRA_LINK_RADIUS
 
 
 @dataclass
@@ -153,11 +155,29 @@ def _segDist(p, a, b):
     return np.abs(p - (a + t * ab))
 
 
-def pairClearance(tipA, elbowA, tipB, elbowB, tipRadius):
-    """Clearance (mm) of two cobras; negative means they touch.  Arrays broadcast."""
-    tipTip = np.abs(tipA - tipB) - 2 * tipRadius
-    tipArm = np.minimum(_segDist(tipA, elbowB, tipB), _segDist(tipB, elbowA, tipA)) - tipRadius
-    return np.minimum(tipTip, tipArm)
+def _cross(u, v):
+    return np.imag(np.conj(u) * v)
+
+
+def linkDistance(tipA, elbowA, tipB, elbowB):
+    """Shortest distance (mm) between the phi arms elbow-tip of two cobras.  Arrays broadcast.
+
+    Zero where the segments cross.
+    """
+    d = np.minimum(np.minimum(_segDist(tipA, elbowB, tipB), _segDist(elbowA, elbowB, tipB)),
+                   np.minimum(_segDist(tipB, elbowA, tipA), _segDist(elbowB, elbowA, tipA)))
+    uA, uB = tipA - elbowA, tipB - elbowB
+    crossing = ((_cross(uA, elbowB - elbowA) * _cross(uA, tipB - elbowA) < 0) &
+                (_cross(uB, elbowA - elbowB) * _cross(uB, tipA - elbowB) < 0))
+    return np.where(crossing, 0.0, d)
+
+
+def pairClearance(tipA, elbowA, tipB, elbowB, separation=2 * LINK_RADIUS):
+    """Clearance (mm) of two cobras; negative means they touch.  Arrays broadcast.
+
+    separation is the closest the two phi arms may come: the sum of their link radii.
+    """
+    return linkDistance(tipA, elbowA, tipB, elbowB) - separation
 
 
 @contextlib.contextmanager
@@ -211,7 +231,7 @@ class _Simulator:
                 cc.pfi.anglesToElbowPositions(cc.allCobras, thetaT))
 
 
-def planSecondStep(cc, cIds, thetas, phis, tipRadius=None, maxWaves=3, maxRounds=8,
+def planSecondStep(cc, cIds, thetas, phis, linkRadius=LINK_RADIUS, maxWaves=3, maxRounds=8,
                    viaPhiDeg=VIA_PHI_DEG, foldPhiDeg=FOLD_PHI_DEG, timeStep=10, maxTotalSteps=None,
                    noVia=None):
     """Plan the two-step move of cobras cIds to local angles (thetas, phis).
@@ -230,8 +250,8 @@ def planSecondStep(cc, cIds, thetas, phis, tipRadius=None, maxWaves=3, maxRounds
         Cobras to move.  Other good cobras are treated as fixed where cc last saw them.
     thetas, phis : arrays, same length as cIds
         Target local angles.
-    tipRadius : float, optional
-        Radius of the fibre tip, mm.  Default: half the median theta arm length.
+    linkRadius : float or (nCobras,) array
+        Radius of each phi arm link, mm; two arms collide closer than the sum of theirs.
     maxWaves : int
         Most RUNs the second step's first move may take.
     maxRounds : int
@@ -254,8 +274,7 @@ def planSecondStep(cc, cIds, thetas, phis, tipRadius=None, maxWaves=3, maxRounds
     m = cc.calibModel
     n = cc.nCobras
     cIds = np.asarray(cIds, dtype=int)
-    if tipRadius is None:
-        tipRadius = 0.5 * np.nanmedian(m.L1)
+    linkRadius = np.broadcast_to(np.asarray(linkRadius, dtype=float), (n,))
 
     good = np.zeros(n, bool)
     good[cc.goodIdx] = True
@@ -290,6 +309,7 @@ def planSecondStep(cc, cIds, thetas, phis, tipRadius=None, maxWaves=3, maxRounds
     viaTh[~needsVia], viaPh[~needsVia] = toTh[~needsVia], toPh[~needsVia]
 
     I, J = neighbourPairs(m, np.flatnonzero(known))
+    separation = linkRadius[I] + linkRadius[J]
 
     if maxTotalSteps is None:
         maxTotalSteps = 2 * cc.maxTotalSteps
@@ -299,7 +319,7 @@ def planSecondStep(cc, cIds, thetas, phis, tipRadius=None, maxWaves=3, maxRounds
 
         # targets that conflict are targeting's problem, not this planner's
         tips, elbows = sim.run([], toTh, toPh, toTh, toPh)
-        atTarget = pairClearance(tips[I, 0], elbows[I, 0], tips[J, 0], elbows[J, 0], tipRadius) < 0
+        atTarget = pairClearance(tips[I, 0], elbows[I, 0], tips[J, 0], elbows[J, 0], separation) < 0
         finalCollisions = list(zip(I[atTarget], J[atTarget]))
         if finalCollisions:
             logger.warning(f'{len(finalCollisions)} neighbour pairs collide at their targets')
@@ -329,7 +349,7 @@ def planSecondStep(cc, cIds, thetas, phis, tipRadius=None, maxWaves=3, maxRounds
                         pathTip[c], pathElbow[c] = tips[c, :1], elbows[c, :1]
                 for c in movers:
                     pathTip[c], pathElbow[c] = tips[c], elbows[c]
-                clr = pairClearance(tips[I], elbows[I], tips[J], elbows[J], tipRadius).min(axis=1)
+                clr = pairClearance(tips[I], elbows[I], tips[J], elbows[J], separation[:, None]).min(axis=1)
                 involved = (waveOf[I] == w) | (waveOf[J] == w)
                 hit = (clr < 0) & ~atTarget & involved
                 conflicts += [(a, b, w) for a, b in zip(I[hit], J[hit])]
@@ -357,7 +377,7 @@ def planSecondStep(cc, cIds, thetas, phis, tipRadius=None, maxWaves=3, maxRounds
                 if a in changed or b in changed:
                     continue        # re-simulate first: its neighbourhood has changed
                 fix = _resolve(a, b, w, waveOf, needsVia, canFold, folded, pathTip, pathElbow,
-                               foldTip, tipRadius, maxWaves)
+                               foldTip, linkRadius[a] + linkRadius[b], maxWaves)
                 if fix is None:
                     given_up.add((a, b))
                     continue
@@ -382,7 +402,7 @@ def planSecondStep(cc, cIds, thetas, phis, tipRadius=None, maxWaves=3, maxRounds
     return plan
 
 
-def _resolve(a, b, w, waveOf, needsVia, canFold, folded, pathTip, pathElbow, foldTip, tipRadius,
+def _resolve(a, b, w, waveOf, needsVia, canFold, folded, pathTip, pathElbow, foldTip, separation,
              maxWaves):
     """One fix for a pair colliding in wave w, or None.
 
@@ -411,15 +431,15 @@ def _resolve(a, b, w, waveOf, needsVia, canFold, folded, pathTip, pathElbow, fol
         # 1. wait in the next wave, at its current intermediate point
         wTip, wElbow = pathTip[waiter], pathElbow[waiter]
         if (otherMoves and needsVia[waiter] and
-                pairClearance(otherTip, otherElbow, wTip[0], wElbow[0], tipRadius).min() >= 0 and
-                pairClearance(wTip, wElbow, otherEnd[0], otherEnd[1], tipRadius).min() >= 0):
+                pairClearance(otherTip, otherElbow, wTip[0], wElbow[0], separation).min() >= 0 and
+                pairClearance(wTip, wElbow, otherEnd[0], otherEnd[1], separation).min() >= 0):
             return waiter, later, False
 
         # 2. wait folded, then go straight from there
         if folded[waiter] or waiter not in foldTip:
             continue
         fTip, fElbow, fTip0, fElbow0 = foldTip[waiter]
-        if (pairClearance(otherTip, otherElbow, fTip0, fElbow0, tipRadius).min() >= 0 and
-                pairClearance(fTip, fElbow, otherEnd[0], otherEnd[1], tipRadius).min() >= 0):
+        if (pairClearance(otherTip, otherElbow, fTip0, fElbow0, separation).min() >= 0 and
+                pairClearance(fTip, fElbow, otherEnd[0], otherEnd[1], separation).min() >= 0):
             return waiter, later, True
     return None

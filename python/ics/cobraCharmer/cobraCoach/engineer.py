@@ -2080,7 +2080,7 @@ def convergenceTestX2(cIds, runs=3, thetaMargin=np.deg2rad(15.0), phiMargin=np.d
     return targets, moves
 
 def moveTwoSteps(cIds, thetas, phis, tries=8, tolerance=0.2, threshold=20.0,
-                 homed=True, newDir=True, plan=True, maxWaves=3, tipRadius=None,
+                 homed=True, newDir=True, plan=True, maxWaves=3, linkRadius=movePlanner.LINK_RADIUS,
                  thetaMargin=np.deg2rad(15.0), phiRamp=None, thetaRamp=None, unscaledPhi=None,
                  noVia=None, beforeFirstStep=None, afterFirstStep=None):
     """ move cobras to target angles with the two-step strategy, planned against collisions
@@ -2114,7 +2114,7 @@ def moveTwoSteps(cIds, thetas, phis, tries=8, tolerance=0.2, threshold=20.0,
            report it before anything moves; make it with the same cobras and targets,
            maxTotalSteps=2*cc.maxTotalSteps, and at most tries - 3 waves)
     maxWaves : most waves when planning here; also limited to tries - 3
-    tipRadius : fibre tip radius for the planner, mm (default: half an arm length)
+    linkRadius : phi arm link radius for the planner, mm, scalar or (nCobras,) (as ics_cobraOps)
     thetaMargin : the minimum theta angles to the theta hard stops
     phiRamp, thetaRamp, unscaledPhi : (tries, len(cIds)), optional
         Per-move schedules as moveThetaPhi takes them; row j applies to move j.
@@ -2156,7 +2156,7 @@ def moveTwoSteps(cIds, thetas, phis, tries=8, tolerance=0.2, threshold=20.0,
         if len(secondStep.waves) > tries - 3:
             raise RuntimeError(f'{len(secondStep.waves)} waves do not fit in {tries} tries')
     elif plan and maxWaves >= 1:
-        secondStep = movePlanner.planSecondStep(cc, cIds, thetas, phis, tipRadius=tipRadius,
+        secondStep = movePlanner.planSecondStep(cc, cIds, thetas, phis, linkRadius=linkRadius,
                                                 maxWaves=maxWaves, maxTotalSteps=2 * cc.maxTotalSteps,
                                                 noVia=noVia)
     else:
@@ -2292,6 +2292,46 @@ def createTrajectory(cIds, thetas, phis, tries=8, twoSteps=False, threshold=20.0
     if toggleFlag:
         cc.trajectoryMode = False
     return cc.trajectory, moves
+
+
+def createTwoStepTrajectory(cIds, thetas, phis, tries=8, plan=True, maxWaves=3,
+                            linkRadius=movePlanner.LINK_RADIUS, tolerance=0.01, threshold=20.0,
+                            timeStep=10, homed=True, noVia=None, thetaMargin=np.deg2rad(15.0)):
+    """ simulate moveTwoSteps, the move moveToPfsDesign makes, in trajectory mode
+
+    The same intermediate points, synchronized second step, waves and folds as on the
+    sky, so a collision check made from this trajectory (e.g. ics_cobraOps
+    CollisionSimulator at target selection) checks the move that will be made.
+    createTrajectory(twoSteps=True) simulates the older strategy and does not.
+
+    cc is left as it was: positions, move information, learned scales and its mode are
+    restored.  With homed, every cobra starts at home, as moveToPfsDesign goHome sets them;
+    cobras not in cIds stay there.
+
+    Parameters
+    ----
+    cIds : index for the cobras to move
+    thetas, phis : target local angles (from the CCW hard stops)
+    tries, plan, maxWaves, linkRadius, tolerance, threshold, homed, noVia, thetaMargin :
+        as moveTwoSteps
+    timeStep : trajectory time step resolution in steps
+
+    Returns
+    ----
+    A tuple of (trajectory, moves, plan): the Trajectories, moves (len(cIds), tries) and
+    the movePlanner.SecondStepPlan that was run.
+    """
+    with movePlanner._trajectorySandbox(cc, cc.maxTotalSteps):
+        if homed:
+            cc.setCurrentAngles(cc.allCobras, thetaAngles=targetValidation.thetaRange(cc.calibModel),
+                                phiAngles=0)
+        cc.trajectory = Trajectories(cc.nCobras, cc.calibModel, timeStep)
+        _, _, _, moves, secondStep = moveTwoSteps(cIds, thetas, phis, tries=tries, tolerance=tolerance,
+                                                  threshold=threshold, homed=homed, newDir=False,
+                                                  plan=plan, maxWaves=maxWaves, linkRadius=linkRadius,
+                                                  thetaMargin=thetaMargin, noVia=noVia)
+        trajectory = cc.trajectory
+    return trajectory, moves, secondStep
 
 
 '''

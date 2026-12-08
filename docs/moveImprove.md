@@ -1,4 +1,4 @@
-# Branch `chihyi/move-improve`: summary and on-time model follow-up
+# Branch `u/chihyi/move-improve`: summary and on-time model follow-up
 
 The branch exists in two repositories:
 
@@ -88,7 +88,19 @@ it, and reports anything it cannot resolve.
 
 - 8 random target sets × 2351 cobras: 67 colliding pairs unplanned, 10 after planning. Every plan has two waves (3–13
   cobras in the second), and planning takes about 3 s. 8 of the 10 remaining pairs have targets less than 0.3 mm
-  apart.
+  apart. (These numbers are from the first collision model, a fibre-tip disc of half an arm length.)
+- **Collision model shared with `ics_cobraOps`** (follow-up). The planner now uses the target-selection model: each
+  phi arm, elbow to fibre tip, is a link of radius 1 mm (`movePlanner.LINK_RADIUS`, scalar or per cobra), and two
+  cobras collide when their links are closer than the sum of their radii. `movePlanner.linkDistance` also reports
+  crossing arms as touching, which cobraOps' own segment distance missed. The planner's `tipRadius` parameter becomes
+  `linkRadius` (in `planSecondStep`, `moveTwoSteps` and `createTwoStepTrajectory`).
+- **Target selection checks this move** (follow-up, with `ics_cobraOps` branch `u/chihyi/move-improve`).
+  `engineer.createTwoStepTrajectory` runs `moveTwoSteps` in trajectory mode and leaves `cc` as it found it.
+  `CollisionSimulator.run` now simulates that move (`legacy=True` keeps the old `createTrajectory` one), parks the good
+  cobras without a target on their black-dot centres (`parkOnDots`), detects collisions with
+  `movePlanner.pairClearance`, and keeps the plan in `sim.plan`. On 8 random target sets with the real calibration:
+  the old simulation finds 8–20 colliding pairs on the way per set, the actual move 0–3 unplanned and 0–1 planned.
+  The planner's `finalCollisions` and the simulator's end-point collisions now agree pair for pair.
 
 ### 5. `moveTwoSteps` ready for `moveToPfsDesign` (`77e5eca`)
 
