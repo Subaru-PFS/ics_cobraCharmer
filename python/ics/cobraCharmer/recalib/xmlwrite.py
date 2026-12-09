@@ -4,7 +4,7 @@ import xml.etree.ElementTree as ElementTree
 
 import numpy as np
 
-STATUS_FLAGS = ('brokenTheta', 'brokenPhi', 'invisible')
+STATUS_FLAGS = ('brokenTheta', 'brokenPhi', 'invisible', 'brokenFiberA', 'brokenFiberB', 'brokenFiberC')
 
 
 def _index(model, cobraId):
@@ -29,14 +29,20 @@ def withMaps(model, profiles, statusChanges=()):
     model : `ics.cobraCharmer.pfiDesign.PFIDesign`
     profiles : `dict`
         cobraIds and, per axis_direction, steps per degree per bin (NaN rows: model's map kept).
-    statusChanges : iterable of (`int`, `str`)
-        cobraId and a pfiDesign.setCobraStatus flag (STATUS_FLAGS): that cobra is marked not OK.
+    statusChanges : iterable of (`int`, `str` or `list` of `str`)
+        cobraId and its pfiDesign.setCobraStatus flags (STATUS_FLAGS): its whole status becomes those
+        flags, not OK.
 
     Returns
     -------
     `dict`
         axis_direction -> number of maps replaced.
     """
+    statusChanges = list(statusChanges)
+    ids = [int(c) for c, _ in statusChanges]
+    repeated = sorted({c for c in ids if ids.count(c) > 1})
+    if repeated:
+        raise ValueError(f'cobras {repeated} have several status changes: give one list of flags each')
     index = {c: i for i, c in enumerate(profiles['cobraIds'])}
     current = dict(theta_forward=model.S1Pm, theta_reverse=model.S1Nm, phi_forward=model.S2Pm,
                    phi_reverse=model.S2Nm)
@@ -52,11 +58,14 @@ def withMaps(model, profiles, statusChanges=()):
         speeds[key], changed[key] = v, n
     model.updateMotorMaps(thtFwd=speeds['theta_forward'], thtRev=speeds['theta_reverse'],
                           phiFwd=speeds['phi_forward'], phiRev=speeds['phi_reverse'], useSlowMaps=True)
-    for cobraId, flag in statusChanges:
-        if flag not in STATUS_FLAGS:
-            raise ValueError(f'cobra {cobraId}: status {flag} not one of {STATUS_FLAGS}')
-        i = cobraId - 1
-        model.setCobraStatus(int(model.positionerIds[i]), moduleId=int(model.moduleIds[i]), **{flag: True})
+    for cobraId, flags in statusChanges:
+        flags = [flags] if isinstance(flags, str) else list(flags)
+        unknown = set(flags) - set(STATUS_FLAGS)
+        if unknown or not flags:
+            raise ValueError(f'cobra {cobraId}: status {flags} not from {STATUS_FLAGS}')
+        i = _index(model, cobraId)
+        model.setCobraStatus(int(model.positionerIds[i]), moduleId=int(model.moduleIds[i]),
+                             **dict.fromkeys(flags, True))
     return changed
 
 
