@@ -108,6 +108,8 @@ class CobraCoach():
         self.cmd = cmd
 
         self.frameNum = None
+        # optional ics.cobraCharmer.plateTransform.ConvergencePlate, see correctForPlate
+        self.plateCorrection = None
         self.expTime = DEFAULT_EXPTIME
 
         butlerResource = butler.Butler()
@@ -388,6 +390,36 @@ class CobraCoach():
         self.logger.info(f"Total number of cobras with fiducial interference: {len(idx)}")
         return idx
 
+    def correctForPlate(self, frameNum, positions):
+        """Add the frame to ``plateCorrection`` (`ics.cobraCharmer.plateTransform.ConvergencePlate`) and return the
+        positions with those of the detected cobras it selects (``cobras``) moved into the frame of the model's
+        centres by its correction, the others as measured.
+
+        When the correction cannot be computed, the previous frame's is used, else none.  The correction of every
+        cobra (complex mm) and where it was applied are saved as ``plateCorrection_<frameNum>.npz`` (``correction``,
+        ``applied``) in the run's data directory.
+        """
+        plate = self.plateCorrection
+        try:
+            correction, source = plate.update(frameNum, positions, self.cobraInfo['detected']), plate.source
+        except Exception as e:
+            correction = getattr(plate, 'lastCorrection', None)
+            source = 'previous frame'
+            self.logger.warning(f'plate correction of frame {frameNum} not computed: {e}; '
+                                f'{"the previous frame" if correction is not None else "none"} applied')
+            if correction is None:
+                return positions
+        applied = plate.cobras & self.cobraInfo['detected'] & np.isfinite(correction)
+        try:
+            np.savez(self.runManager.dataDir / f'plateCorrection_{frameNum}', correction=correction, applied=applied)
+        except Exception as e:
+            self.logger.warning(f'plate correction of frame {frameNum} not saved: {e}')
+        finite = correction[np.isfinite(correction)]
+        median = 1000 * np.median(np.abs(finite)) if len(finite) else np.nan
+        self.logger.info(f'plate correction of frame {frameNum} ({source}): median {median:.1f} um, applied to '
+                         f'{int(applied.sum())} cobras')
+        return positions - np.where(applied, correction, 0)
+
     def exposeAndExtractPositions(self, name=None, guess=None, tolerance=None, 
                                   dbMatch = True, writeData = None, doStack=False, homeReference=False):
         """ Take an exposure, measure centroids, match to cobras, save info.
@@ -448,6 +480,9 @@ class CobraCoach():
             # so callers (e.g. engineer.moveThetaPhi) can stop commanding hidden
             # cobras instead of acting on the dot-center fallback.
             self.cobraInfo['detected'] = (match['spot_id'].values != -1)
+
+            if self.plateCorrection is not None:
+                positions = self.correctForPlate(frameNum, positions)
 
             self.logger.info(f'Returing result from matching table ncen={len(positions)} ')
             

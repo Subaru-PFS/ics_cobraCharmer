@@ -275,7 +275,7 @@ class HomeReference:
         self.frameId = None
         self.takenAt = None
         self.transform = None
-        self._parked = {}
+        self._matched = np.full(model.nCobras, np.nan + 1j * np.nan)
 
     def refresh(self, db):
         """Read the latest validated reference of the model from opdb.
@@ -295,18 +295,21 @@ class HomeReference:
             params=dict(name=self.name))
         if not len(row):
             logger.warning('no validated home reference for %s: using the model', self.name)
-            self.frameId, self.takenAt, self.transform, self._parked = None, None, None, {}
+            self.frameId, self.takenAt, self.transform = None, None, None
+            self._matched = np.full(self.model.nCobras, np.nan + 1j * np.nan)
             return None
         r = row.iloc[0]
-        notOk = np.flatnonzero((self.model.status & self.model.COBRA_OK_MASK) == 0) + 1
         match = db.query_dataframe(
             'SELECT cobra_id, pfi_center_x_mm AS x, pfi_center_y_mm AS y FROM cobra_match '
             'WHERE mcs_frame_id = :frameId AND spot_id >= 0',
             params=dict(frameId=int(r.mcs_frame_id)))
-        match = match[match.cobra_id.isin(notOk)]
+        matched = np.full(self.model.nCobras, np.nan + 1j * np.nan)
+        ids = match.cobra_id.to_numpy().astype(int)
+        good = (ids >= 1) & (ids <= self.model.nCobras)
+        matched[ids[good] - 1] = (match.x.to_numpy() + 1j * match.y.to_numpy())[good]
         self.frameId, self.takenAt = int(r.mcs_frame_id), r.taken_at
         self.transform = PolyTransform(r.coeff_x, r.coeff_y, r.poly_order)
-        self._parked = {int(c): complex(x, y) for c, x, y in zip(match.cobra_id, match.x, match.y)}
+        self._matched = matched
         return self.frameId
 
     def age(self, now):
@@ -314,24 +317,29 @@ class HomeReference:
         ``mcs_exposure.taken_at``."""
         return None if self.takenAt is None else now - self.takenAt
 
-    def _map(self, z):
+    def toReference(self, z):
+        """Positions in the frame of the model's centres (mm) mapped into the reference frame."""
         return np.array(z, dtype=complex) if self.transform is None else self.transform(z)
+
+    def matchedPositions(self):
+        """Every cobra's fibre position measured in the reference frame (mm), per cobra; NaN where it was not
+        matched or without a reference."""
+        return self._matched.copy()
 
     def centers(self):
         """Cobra centres (mm), per cobra."""
-        return self._map(self.model.centers)
+        return self.toReference(self.model.centers)
 
     def fiberReference(self):
         """Home position of every fibre (mm), per cobra; NaN without a FIBER_REFERENCE."""
-        return self._map(np.where(self.model.hasFiberReference, self.model.fiberReference, np.nan))
+        return self.toReference(np.where(self.model.hasFiberReference, self.model.fiberReference, np.nan))
 
     def parkedPositions(self):
         """Where each non-working cobra's fibre is parked (mm), per cobra; NaN for working cobras.
 
         Its position at the reference frame when matched there, else its mapped Geometry_center, else NaN.
         """
-        out = np.where(self.model.hasGeomCenter, self._map(self.model.geoCenters), np.nan + 1j * np.nan)
-        for cobraId, z in self._parked.items():
-            out[cobraId - 1] = z
+        out = np.where(self.model.hasGeomCenter, self.toReference(self.model.geoCenters), np.nan + 1j * np.nan)
+        out = np.where(np.isfinite(self._matched), self._matched, out)
         out[(self.model.status & self.model.COBRA_OK_MASK) != 0] = np.nan
         return out
