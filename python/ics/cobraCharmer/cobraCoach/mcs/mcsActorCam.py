@@ -34,7 +34,7 @@ class McsActorCamera(camera.Camera):
         self.cameraName = self.actor.models['mcs'].keyVarDict['cameraName']
 
     def _camExpose(self, exptime=None, frameNum=None, _takeDark=False,
-                   doCentroid=True, doFibreID=True, cmd=None):
+                   doCentroid=True, doFibreID=True, cmd=None, homeReference=False):
         """Actually arrange for an mcsActor exposure.
 
         Args:
@@ -45,6 +45,9 @@ class McsActorCamera(camera.Camera):
           The exposure (visit)(frameIdx) number. For fpsActor and mcsActorCam, this must be set.
         _takeDark : `bool`
           If True, this should be labelled a dark.
+        homeReference : `bool`
+          The cobras are at home: mcs identifies the frame by reference and may make it the
+          home reference.
 
         Returns:
         ========
@@ -59,9 +62,11 @@ class McsActorCamera(camera.Camera):
         expType = "dark" if _takeDark else "object"
         doCentroidArg = "doCentroid" if doCentroid else ""
         doFiberIDArg = "doFibreID" if doFibreID else ""
+        homeReferenceArg = "homeReference" if homeReference else ""
 
         t1=time.time()
-        cmdString = f"expose {expType} expTime={exptime:0.2f} {frameArg} {doCentroidArg} {doFiberIDArg}"
+        cmdString = (f"expose {expType} expTime={exptime:0.2f} {frameArg} {doCentroidArg} {doFiberIDArg} "
+                     f"{homeReferenceArg}")
         self.logger.info(f'calling mcs {cmdString} with cmd={cmd} from {threading.current_thread()}')
         cmdVar = self.actor.cmdr.call(actor='mcs', cmdStr=cmdString,
                                       forUserCmd=cmd, timeLim=exptime+60)
@@ -94,7 +99,7 @@ class McsActorCamera(camera.Camera):
 
     def expose(self, name=None, exptime=None,
                doCentroid=True, doFibreID=True,
-               frameNum=None, cmd=None, doStack=False):
+               frameNum=None, cmd=None, doStack=False, homeReference=False):
         """Take an exposure, usually measure centroids, and save the outputs.
 
         Args
@@ -111,6 +116,9 @@ class McsActorCamera(camera.Camera):
 
         doFibreId: `bool`
           Whether to match spots and cobras.
+
+        homeReference : `bool`
+          The cobras are at home (see `_camExpose`).
 
         frameNum : `int`
           The visit+frame nmber for the file.
@@ -144,7 +152,7 @@ class McsActorCamera(camera.Camera):
             exptime = 0.8
 
         filename = self._camExpose(exptime, doCentroid=doCentroid, frameNum=frameNum,
-                                   doFibreID=doFibreID, cmd=cmd)
+                                   doFibreID=doFibreID, cmd=cmd, homeReference=homeReference)
         t1 = time.time()
         self.linkImage(filename, extraName=name, doStack=doStack)
         t2 = time.time()
