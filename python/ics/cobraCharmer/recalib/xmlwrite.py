@@ -131,10 +131,14 @@ def withFiberReference(model, reference):
     ----------
     reference : `pandas.DataFrame`
         cobraId, x, y; optional nNights (nights averaged) and scatterUm (median distance of a night
-        from the reference, um), written as Nights and Scatter_um.
+        from the reference, um), written as Nights and Scatter_um.  Every cobra must be visible in
+        `model`.
     """
     for r in reference.itertuples():
-        container = model.dataContainers[_index(model, r.cobraId)]
+        i = _index(model, r.cobraId)
+        if model.status[i] & model.COBRA_INVISIBLE_MASK:
+            raise ValueError(f'cobra {r.cobraId} is invisible: it has no FIBER_REFERENCE')
+        container = model.dataContainers[i]
         if container.find('FIBER_REFERENCE') is not None:
             raise RuntimeError(f'cobra {r.cobraId} already has a FIBER_REFERENCE')
         node = ElementTree.SubElement(container, 'FIBER_REFERENCE')

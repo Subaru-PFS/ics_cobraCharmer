@@ -94,7 +94,7 @@ the first two iterations run unscaled, so the slow maps alone relate steps to an
 worse than A's by more than `margin` over at least `minMoves` moves, A's is taken (`mapselect`).  The
 final XML is the geometry with the selected maps and `statusChanges`, the level of the `matchSpeed`
 maps taken from another XML (maps patched by hand there), and the parked fibres of the non-working cobras
-as their `Geometry_center` (18); then every fibre's FIBER_REFERENCE (18).
+as their `Geometry_center` (18); then every visible fibre's FIBER_REFERENCE (18).
 
 Stage 18 averages the first zenith cobraHome visit of each night, maps every night onto the reference
 with a 2nd-order fit on the working cobras, and carries the reference into the XML frame with a 2nd-order

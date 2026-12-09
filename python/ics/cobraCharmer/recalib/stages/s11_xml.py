@@ -64,8 +64,13 @@ if xcfg.get('parkedCentres'):
           f'{sorted(set(np.flatnonzero(notOk) + 1) - set(t.cobraId))}')
 if xcfg.get('fiberReference'):
     ref = pd.read_csv(layout.resolveInput(cfg, xcfg['fiberReference']))
+    invisible = (model.status & model.COBRA_INVISIBLE_MASK) != 0
+    dropped = sorted(int(c) for c in ref.cobraId[invisible[ref.cobraId - 1]])
+    ref = ref[~invisible[ref.cobraId - 1]]
     xmlwrite.withFiberReference(model, ref)
     extra['fiberReference'] = len(ref)
+    extra['fiberReferenceInvisibleDropped'] = dropped
+    print(f'FIBER_REFERENCE of {len(ref)} cobras; invisible, dropped: {dropped}')
 model.createCalibrationFile(str(stage.path(xcfg.get('file', 'ALL.xml'))))
 print(extra)
 print('->', stage.finish(cfg, extra=extra))

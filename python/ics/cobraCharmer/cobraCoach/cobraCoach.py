@@ -389,7 +389,7 @@ class CobraCoach():
         return idx
 
     def exposeAndExtractPositions(self, name=None, guess=None, tolerance=None, 
-                                  dbMatch = True, writeData = None, doStack=False):
+                                  dbMatch = True, writeData = None, doStack=False, homeReference=False):
         """ Take an exposure, measure centroids, match to cobras, save info.
 
         Args
@@ -400,6 +400,8 @@ class CobraCoach():
            Where to center searches. By default uses the cobra center.
         tolerance : `float`
            Additional factor to scale search region by. 1 = cobra radius (phi+theta)
+        homeReference : `bool`
+           The cobras are at home: mcs identifies the frame by reference (mcs camera only).
 
         Returns
         -------
@@ -416,10 +418,11 @@ class CobraCoach():
         cmd = self.actor.visitor.cmd
         frameNum = self.actor.visitor.getNextFrameNum()
         if not self.simMode:
+            homeArg = dict(homeReference=True) if homeReference else dict()
             centroids, filename, bkgd = self.cam.expose(name,
                                                         exptime=self.expTime,
                                                         frameNum=frameNum,
-                                                        cmd=cmd, doStack=doStack)
+                                                        cmd=cmd, doStack=doStack, **homeArg)
 
         self.frameNum = frameNum
         self.logger.info(f'Exposure done and frameNum = {self.frameNum}')
@@ -1091,8 +1094,9 @@ class CobraCoach():
         cIds = self._getIndex(cobras)
         return self.moveInfo['position'][cIds]
 
-    def moveToHome(self, cobras, thetaEnable=False, phiEnable=False, thetaCCW=True, noMCS=False):
-        """ move arms to hard stop positions """
+    def moveToHome(self, cobras, thetaEnable=False, phiEnable=False, thetaCCW=True, noMCS=False,
+                   homeReference=False):
+        """ move arms to hard stop positions; with homeReference, mcs identifies the frame by reference """
         if not thetaEnable and not phiEnable:
             self.logger.info('Both arms are disabled, ignore the command')
             return
@@ -1153,7 +1157,8 @@ class CobraCoach():
                                       thetaAngles=thetaHome, 
                                       phiAngles=phiHome)
             else:
-                self.cobraInfo['position'][self.visibleIdx] = self.exposeAndExtractPositions(dbMatch = True)[self.visibleIdx]
+                positions = self.exposeAndExtractPositions(dbMatch=True, homeReference=homeReference)
+                self.cobraInfo['position'][self.visibleIdx] = positions[self.visibleIdx]
 
         diff = None
 

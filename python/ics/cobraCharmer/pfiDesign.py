@@ -232,6 +232,8 @@ class PFIDesign():
         self.centers = np.empty(self.nCobras, dtype="complex")
         self.geoCenters = np.full(self.nCobras, np.nan + np.nan * 1j, dtype="complex")
         self.hasGeomCenter = np.zeros(self.nCobras, dtype=bool)
+        self.fiberReference = np.full(self.nCobras, np.nan + np.nan * 1j, dtype="complex")
+        self.hasFiberReference = np.zeros(self.nCobras, dtype=bool)
         self.status = np.empty(self.nCobras, dtype="u2")
         self.tht0 = np.empty(self.nCobras)
         self.tht1 = np.empty(self.nCobras)
@@ -308,7 +310,13 @@ class PFIDesign():
                 except ValueError:
                     raise ValueError(f"Invalid geometry center values for cobra {self.serialIds[i]}: "
                                      f"Geometry_center_x={geomCenterX.text}, Geometry_center_y={geomCenterY.text}")
-            
+
+            # Home position of the fibre (mm, frame of the centres); absent for an invisible cobra
+            fiberRef = dataContainers[i].find("FIBER_REFERENCE")
+            if fiberRef is not None:
+                self.fiberReference[i] = (float(fiberRef.find("Global_pos_x").text) +
+                                          float(fiberRef.find("Global_pos_y").text) * 1j)
+                self.hasFiberReference[i] = np.isfinite(self.fiberReference[i])
 
             self.tht0[i] = np.deg2rad(float(kinematics.find("CCW_Global_base_ori_z").text))
             self.tht1[i] = np.deg2rad(float(kinematics.find("CW_Global_base_ori_z").text))
