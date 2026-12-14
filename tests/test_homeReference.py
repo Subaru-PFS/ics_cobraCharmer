@@ -192,3 +192,17 @@ def testInitialTransform():
     assert hr.identify(model, spots).nMatched == 0
     ident = hr.identify(model, spots, initial=previous)
     assert ident.nMatched == ident.nWorking and ident.failures() == []
+
+
+def testMatchedPositionsAndMapping():
+    model = fakeModel(n=50)
+    home = hr.HomeReference(model)
+    assert np.isnan(home.matchedPositions()).all()
+    T = frameMap()
+    ref = pd.DataFrame(dict(mcs_frame_id=[123400], poly_order=[2], coeff_x=[list(T.coeffX)],
+                            coeff_y=[list(T.coeffY)], taken_at=[pd.Timestamp('2026-12-09')]))
+    match = pd.DataFrame(dict(cobra_id=[1, 4, 99], x=[1.0, 5.0, 0.0], y=[2.0, 6.0, 0.0]))     # 99: not a cobra
+    home.refresh(FakeDb(ref, match))
+    m = home.matchedPositions()
+    assert m[0] == 1 + 2j and m[3] == 5 + 6j and np.isnan(m[[1, 2]]).all()
+    np.testing.assert_allclose(home.toReference(model.centers[:3]), T(model.centers[:3]))
