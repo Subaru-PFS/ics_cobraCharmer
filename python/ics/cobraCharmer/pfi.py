@@ -53,6 +53,8 @@ class PFI(object):
 
         self.calibModel = None
         self.motorMap = None
+        # whether every good cobra is at home; moveSteps clears it
+        self.atHome = False
         self.ontimeScales = cobraState.motorScales
         self.maxThetaOntime = 0.14
         self.maxPhiOntime = 0.14
@@ -757,6 +759,7 @@ class PFI(object):
                                  dir=dirs1)
         # temperarily fix for interval and timeout
         if not trajectoryMode:
+            self.atHome = False
             err = func.RUN(cobras, inter=int(interval*1000/16), timeout=65535)
             if err:
                 self.logger.error(f'send RUN command failed')

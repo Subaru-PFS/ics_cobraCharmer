@@ -3,7 +3,8 @@
 Modified from ics.cobraOps.CobrasCalibrationProduct
 The values here are not modified from the XML file, so there
 is no pixel scaling or phi home hacking. The coordinate
-system here should be in F3C.
+system here should be in F3C.  The exception is a home reference
+(setHomeReference): the cobra geometry is then carried into its frame.
 
 """
 from importlib import reload
@@ -13,6 +14,7 @@ import numpy as np
 import xml.etree.ElementTree as ElementTree
 from copy import deepcopy
 
+from ics.cobraCharmer import homeReference as homeRef
 from ics.cobraCharmer.utils import butler
 reload(butler)
 
@@ -32,6 +34,12 @@ class PFIDesign():
     FIBER_C_BROKEN = np.uint16(0x0040)  # 7th bit is 1 if cable C is broken
 
     FIBER_BROKEN_MASK = FIBER_A_BROKEN | FIBER_B_BROKEN | FIBER_C_BROKEN
+
+    # The geometry carried by setHomeReference, and the home reference transform it is carried by; None
+    # while the geometry is the XML's.
+    HOME_REFERENCE_GEOMETRY = ('centers', 'tht0', 'tht1', 'L1', 'L2')
+    homeReferenceTransform = None
+    _xmlGeometry = None
 
     def __init__(self, fileName=None):
         """
@@ -937,6 +945,61 @@ class PFIDesign():
                 if phiRev is not None:
                     self.motorOntimeSlowRev2[i] = phiRev[i]
                     kinematics.find("Link2_rev_Duration_Slow").text = str(phiRev[i])
+
+    def setHomeReference(self, transform, *, maxArmErrorUm=5.0):
+        """Carry the cobra geometry from the XML frame into the frame of a home reference.
+
+        Each cobra's centre is mapped by `transform`, its theta hard stops (tht0, tht1) are turned by the
+        local rotation of `transform` at the centre and its arm lengths (L1, L2) scaled by the local scale.
+        Every other value stays the XML's.  The arrays are changed in place; `resetHomeReference` restores
+        the XML values.
+
+        Parameters
+        ----------
+        transform : `ics.cobraCharmer.homeReference.PolyTransform`
+            XML frame -> frame of the home reference (mm).
+        maxArmErrorUm : `float`
+            Refuse `transform` if, beyond its local rotation and scale, it moves a fibre at full arm length by
+            more than this (um) at any cobra.
+
+        Raises
+        ------
+        `ValueError` when `transform` is refused; the geometry is then left as it was.
+        """
+        xml = self._xmlGeometry if self._xmlGeometry is not None else \
+            {name: getattr(self, name).copy() for name in self.HOME_REFERENCE_GEOMETRY}
+        armError = homeRef.armErrorUm(transform, xml['centers'], xml['L1'] + xml['L2'])
+        tooFar = armError > maxArmErrorUm
+        if tooFar.any():
+            worst = int(np.nanargmax(armError))
+            raise ValueError(f'home reference refused: {int(tooFar.sum())} cobras with an arm error over '
+                             f'{maxArmErrorUm} um, {armError[worst]:.1f} um at cobra {worst + 1}')
+
+        ok = np.isfinite(xml['centers'])
+        rotation, scale = homeRef.localSimilarity(transform, xml['centers'])
+        rotation, scale = np.where(ok, rotation, 0.0), np.where(ok, scale, 1.0)
+        self._xmlGeometry = xml
+        self.homeReferenceTransform = transform
+        self.centers[:] = np.where(ok, transform(xml['centers']), xml['centers'])
+        self.tht0[:] = xml['tht0'] + rotation
+        self.tht1[:] = xml['tht1'] + rotation
+        self.L1[:] = xml['L1'] * scale
+        self.L2[:] = xml['L2'] * scale
+
+    def resetHomeReference(self):
+        """Restore the XML cobra geometry; nothing to do without a home reference."""
+        if self._xmlGeometry is None:
+            return
+        for name, values in self._xmlGeometry.items():
+            getattr(self, name)[:] = values
+        self._xmlGeometry = None
+        self.homeReferenceTransform = None
+
+    def toCurrentFrame(self, positions):
+        """Positions in the XML frame (complex mm) mapped into the frame of the cobra geometry: by the home
+        reference transform, unchanged without one."""
+        positions = np.array(positions, dtype=complex)
+        return positions if self.homeReferenceTransform is None else self.homeReferenceTransform(positions)
 
     def createCalibrationFile(self, outputFileName, name=None, site=None):
         """Creates a new XML calibration file based on current configuration
