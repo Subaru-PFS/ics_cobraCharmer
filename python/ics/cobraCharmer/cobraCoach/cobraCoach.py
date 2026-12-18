@@ -108,8 +108,6 @@ class CobraCoach():
         self.cmd = cmd
 
         self.frameNum = None
-        # optional ics.cobraCharmer.plateTransform.ConvergencePlate, see correctForPlate
-        self.plateCorrection = None
         self.expTime = DEFAULT_EXPTIME
 
         butlerResource = butler.Butler()
@@ -290,6 +288,7 @@ class CobraCoach():
         self.runManager.newRun()
 
         # Initializing COBRA module
+        atHome = self.atHome
         reload(pfiControl)
         if self.trajectoryMode:
             self.pfi = pfiControl.PFI(doLoadModel=False,
@@ -300,6 +299,7 @@ class CobraCoach():
                                       doLoadModel=False,
                                       logDir=self.runManager.logDir)
         self.pfi.calibModel = self.calibModel
+        self.pfi.atHome = atHome
 
         if self.trajectoryMode:
             return
@@ -390,38 +390,8 @@ class CobraCoach():
         self.logger.info(f"Total number of cobras with fiducial interference: {len(idx)}")
         return idx
 
-    def correctForPlate(self, frameNum, positions):
-        """Add the frame to ``plateCorrection`` (`ics.cobraCharmer.plateTransform.ConvergencePlate`) and return the
-        positions with those of the detected cobras it selects (``cobras``) moved into the frame of the model's
-        centres by its correction, the others as measured.
-
-        When the correction cannot be computed, the previous frame's is used, else none.  The correction of every
-        cobra (complex mm) and where it was applied are saved as ``plateCorrection_<frameNum>.npz`` (``correction``,
-        ``applied``) in the run's data directory.
-        """
-        plate = self.plateCorrection
-        try:
-            correction, source = plate.update(frameNum, positions, self.cobraInfo['detected']), plate.source
-        except Exception as e:
-            correction = getattr(plate, 'lastCorrection', None)
-            source = 'previous frame'
-            self.logger.warning(f'plate correction of frame {frameNum} not computed: {e}; '
-                                f'{"the previous frame" if correction is not None else "none"} applied')
-            if correction is None:
-                return positions
-        applied = plate.cobras & self.cobraInfo['detected'] & np.isfinite(correction)
-        try:
-            np.savez(self.runManager.dataDir / f'plateCorrection_{frameNum}', correction=correction, applied=applied)
-        except Exception as e:
-            self.logger.warning(f'plate correction of frame {frameNum} not saved: {e}')
-        finite = correction[np.isfinite(correction)]
-        median = 1000 * np.median(np.abs(finite)) if len(finite) else np.nan
-        self.logger.info(f'plate correction of frame {frameNum} ({source}): median {median:.1f} um, applied to '
-                         f'{int(applied.sum())} cobras')
-        return positions - np.where(applied, correction, 0)
-
     def exposeAndExtractPositions(self, name=None, guess=None, tolerance=None, 
-                                  dbMatch = True, writeData = None, doStack=False, homeReference=False):
+                                  dbMatch = True, writeData = None, doStack=False):
         """ Take an exposure, measure centroids, match to cobras, save info.
 
         Args
@@ -432,8 +402,6 @@ class CobraCoach():
            Where to center searches. By default uses the cobra center.
         tolerance : `float`
            Additional factor to scale search region by. 1 = cobra radius (phi+theta)
-        homeReference : `bool`
-           The cobras are at home: mcs identifies the frame by reference (mcs camera only).
 
         Returns
         -------
@@ -450,11 +418,10 @@ class CobraCoach():
         cmd = self.actor.visitor.cmd
         frameNum = self.actor.visitor.getNextFrameNum()
         if not self.simMode:
-            homeArg = dict(homeReference=True) if homeReference else dict()
             centroids, filename, bkgd = self.cam.expose(name,
                                                         exptime=self.expTime,
                                                         frameNum=frameNum,
-                                                        cmd=cmd, doStack=doStack, **homeArg)
+                                                        cmd=cmd, doStack=doStack)
 
         self.frameNum = frameNum
         self.logger.info(f'Exposure done and frameNum = {self.frameNum}')
@@ -480,9 +447,6 @@ class CobraCoach():
             # so callers (e.g. engineer.moveThetaPhi) can stop commanding hidden
             # cobras instead of acting on the dot-center fallback.
             self.cobraInfo['detected'] = (match['spot_id'].values != -1)
-
-            if self.plateCorrection is not None:
-                positions = self.correctForPlate(frameNum, positions)
 
             self.logger.info(f'Returing result from matching table ncen={len(positions)} ')
             
@@ -1129,9 +1093,13 @@ class CobraCoach():
         cIds = self._getIndex(cobras)
         return self.moveInfo['position'][cIds]
 
-    def moveToHome(self, cobras, thetaEnable=False, phiEnable=False, thetaCCW=True, noMCS=False,
-                   homeReference=False):
-        """ move arms to hard stop positions; with homeReference, mcs identifies the frame by reference """
+    @property
+    def atHome(self):
+        """Whether `moveToHome` homed every good cobra, theta CW and phi, and no cobra has moved since."""
+        return self.pfi is not None and self.pfi.atHome
+
+    def moveToHome(self, cobras, thetaEnable=False, phiEnable=False, thetaCCW=True, noMCS=False):
+        """ move arms to hard stop positions """
         if not thetaEnable and not phiEnable:
             self.logger.info('Both arms are disabled, ignore the command')
             return
@@ -1174,6 +1142,7 @@ class CobraCoach():
 
         else:
             self.pfi.moveAllSteps(cobras, thetaSteps, phiSteps, thetaFast=True, phiFast=True)
+            self.pfi.atHome = thetaEnable and phiEnable and not thetaCCW and np.isin(self.goodIdx, cIds).all()
             # update current positions
             # Here we need to think about how to deal with it. 
             # There are dots, so we may wanto to skip this
@@ -1192,8 +1161,7 @@ class CobraCoach():
                                       thetaAngles=thetaHome, 
                                       phiAngles=phiHome)
             else:
-                positions = self.exposeAndExtractPositions(dbMatch=True, homeReference=homeReference)
-                self.cobraInfo['position'][self.visibleIdx] = positions[self.visibleIdx]
+                self.cobraInfo['position'][self.visibleIdx] = self.exposeAndExtractPositions(dbMatch = True)[self.visibleIdx]
 
         diff = None
 

@@ -2,8 +2,10 @@
 
 `identify` maps every visible fibre's reference position (mm, frame of the model's centres) onto the spots of
 a cobraHome frame with a polynomial fitted on the working cobras, and matches the spots in two stages;
-`Identification.failures` judges the result.  `HomeReference` gives the model's positions in the frame of the
-latest validated reference recorded in opdb (``mcs_home_reference``).
+`Identification.failures` judges the result.  `readHomeReference` reads the transform of a validated reference
+recorded in opdb (``mcs_home_reference``) and `carryModel` carries the model into its frame; `localSimilarity`
+and `armErrorUm` describe a transform locally, to carry a cobra's geometry with it
+(`ics.cobraCharmer.pfiDesign.PFIDesign.setHomeReference`).
 """
 import dataclasses
 import logging
@@ -88,6 +90,64 @@ class PolyTransform:
         B = basis(z[ok], self.order)
         out[ok] = B @ self.coeffX + 1j * (B @ self.coeffY)
         return out
+
+
+def _derivatives(transform, centers, step):
+    """d transform / dz and d transform / d conj(z) at each centre (finite differences of `step` mm).
+
+    A rotation by r and scale by k is z -> k exp(ir) z: its d/dz is k exp(ir), its d/d conj(z) is 0.
+    """
+    dx = (transform(centers + step) - transform(centers - step)) / (2 * step)
+    dy = (transform(centers + 1j * step) - transform(centers - 1j * step)) / (2 * step)
+    return (dx - 1j * dy) / 2, (dx + 1j * dy) / 2
+
+
+def localSimilarity(transform, centers, step=1.0):
+    """The rotation and scale closest to `transform` at each of `centers`.
+
+    Parameters
+    ----------
+    transform : callable, complex mm -> complex mm
+    centers : complex mm per cobra
+    step : finite-difference step, mm
+
+    Returns
+    -------
+    rotation : `numpy.ndarray`, radians per cobra
+    scale : `numpy.ndarray`, per cobra
+        NaN where the centre is NaN.
+    """
+    centers = np.asarray(centers, dtype=complex)
+    rotation, scale = np.full(centers.shape, np.nan), np.full(centers.shape, np.nan)
+    ok = np.isfinite(centers)
+    similar, _ = _derivatives(transform, centers[ok], step)
+    rotation[ok], scale[ok] = np.angle(similar), np.abs(similar)
+    return rotation, scale
+
+
+def armErrorUm(transform, centers, armLength, step=1.0):
+    """How far `transform` moves a fibre at `armLength` from each of `centers`, beyond its local rotation and
+    scale.
+
+    Parameters
+    ----------
+    transform : callable, complex mm -> complex mm
+    centers : complex mm per cobra
+    armLength : mm per cobra
+    step : finite-difference step, mm
+
+    Returns
+    -------
+    `numpy.ndarray`, um per cobra: the largest distance over arms of length `armLength` between their image by
+    the local Jacobian of `transform` and by its closest rotation and scale (`localSimilarity`); NaN where the
+    centre is NaN.
+    """
+    centers = np.asarray(centers, dtype=complex)
+    out = np.full(centers.shape, np.nan)
+    ok = np.isfinite(centers)
+    _, antiSimilar = _derivatives(transform, centers[ok], step)
+    out[ok] = 1000 * np.abs(antiSimilar) * np.broadcast_to(armLength, centers.shape)[ok]
+    return out
 
 
 def matchNearest(predicted, spots, radius):
@@ -195,13 +255,13 @@ class Identification:
                     n_spots_left=int(self.nSpotsLeft), validated=bool(validated))
 
 
-def identify(model, spots, *, initial=None, coarseRadius=0.5, matchRadius=0.15, maxResidual=0.06, nIter=2,
+def identify(model, spots, *, coarseRadius=0.5, matchRadius=0.15, maxResidual=0.06, nIter=2,
              reachMargin=0.2, maxParkedOffset=0.5):
     """Identify the spots of a cobraHome frame from the model's FIBER_REFERENCE.
 
-    The references, mapped by `initial` (as they are without one), are matched within `coarseRadius`, then
-    mapped by a 2nd-order polynomial fitted on the matched working cobras (pairs beyond `maxResidual` left
-    out) and matched within `matchRadius`, `nIter` times.  The spots left then go to the cobras left, within
+    The references are matched within `coarseRadius`, then mapped by a 2nd-order polynomial fitted on the
+    matched working cobras (pairs beyond `maxResidual` left out) and matched within `matchRadius`, `nIter`
+    times.  The spots left then go to the cobras left, within
     L1 + L2 + `reachMargin` of their mapped centre, the closest to where the cobra is expected first: its
     mapped reference, else for a non-working cobra its mapped Geometry_center, else its mapped centre.  A
     non-working cobra takes a spot only within `maxParkedOffset` of where it is expected, and none without
@@ -212,8 +272,6 @@ def identify(model, spots, *, initial=None, coarseRadius=0.5, matchRadius=0.15, 
     model : `ics.cobraCharmer.pfiDesign.PFIDesign`
     spots : `numpy.ndarray` of `complex`
         Spot positions (mm), fiducial fibres excluded.
-    initial : `PolyTransform`, optional
-        Model frame -> frame of the spots for the first match, e.g. that of the latest home reference.
 
     Returns
     -------
@@ -225,7 +283,7 @@ def identify(model, spots, *, initial=None, coarseRadius=0.5, matchRadius=0.15, 
     reference = np.where(model.hasFiberReference & ~invisible, model.fiberReference, np.nan + 1j * np.nan)
     hasRef = np.isfinite(reference)
 
-    match = matchNearest(reference if initial is None else initial(reference), spots, coarseRadius)
+    match = matchNearest(reference, spots, coarseRadius)
     for _ in range(nIter):
         sel = working & hasRef & (match >= 0)
         transform, used, rmsUm = PolyTransform.fit(reference[sel], spots[match[sel]], maxResidual=maxResidual)
@@ -257,89 +315,68 @@ def calibModelName(model):
     return pathlib.Path(files[0]).resolve().stem
 
 
-class HomeReference:
-    """The model's positions in the frame of the latest validated home reference of the model.
+def parkedPositions(model, ident, spots):
+    """Where each non-working cobra's fibre is parked in the frame of the spots (mm), per cobra; NaN for the
+    working cobras.
 
-    Without one, every accessor gives the model's own values.  The model is never modified.
+    Its spot when `ident` matched one, else its Geometry_center mapped by ``ident.transform``, else NaN.
 
     Parameters
     ----------
     model : `ics.cobraCharmer.pfiDesign.PFIDesign`
-    name : `str`, optional
-        Calibration model the references were recorded with; by default `calibModelName` of `model`.
+    ident : `Identification`
+        Identification of `spots`.
+    spots : `numpy.ndarray` of `complex`
+        The spots `ident` was computed from (mm).
     """
+    spots = np.asarray(spots, dtype=complex)
+    out = np.where(model.hasGeomCenter, ident.transform(model.geoCenters), np.nan + 1j * np.nan)
+    hit = ident.spotIndex >= 0
+    out[hit] = spots[ident.spotIndex[hit]]
+    out[(model.status & model.COBRA_OK_MASK) != 0] = np.nan
+    return out
 
-    def __init__(self, model, name=None):
-        self.model = model
-        self.name = calibModelName(model) if name is None else name
-        self.frameId = None
-        self.takenAt = None
-        self.transform = None
-        self._matched = np.full(model.nCobras, np.nan + 1j * np.nan)
 
-    def refresh(self, db):
-        """Read the latest validated reference of the model from opdb.
+def readHomeReference(db, model, frameId):
+    """The transform of the validated home reference `frameId` of the model, from ``mcs_home_reference``.
 
-        Parameters
-        ----------
-        db : object with ``query_dataframe(sql, params=dict)``, ``:name`` placeholders (`pfs.utils.database`)
+    Parameters
+    ----------
+    db : object with ``query_dataframe(sql, params=dict)``, ``:name`` placeholders (`pfs.utils.database`)
+    model : `ics.cobraCharmer.pfiDesign.PFIDesign`
+    frameId : `int`
+        mcs_frame_id of the home reference.
 
-        Returns
-        -------
-        `int` or `None`, the reference mcs_frame_id.
-        """
-        row = db.query_dataframe(
-            'SELECT r.mcs_frame_id, r.poly_order, r.coeff_x, r.coeff_y, e.taken_at '
-            'FROM mcs_home_reference r JOIN mcs_exposure e ON e.mcs_frame_id = r.mcs_frame_id '
-            'WHERE r.calib_model = :name AND r.validated ORDER BY r.mcs_frame_id DESC LIMIT 1',
-            params=dict(name=self.name))
-        if not len(row):
-            logger.warning('no validated home reference for %s: using the model', self.name)
-            self.frameId, self.takenAt, self.transform = None, None, None
-            self._matched = np.full(self.model.nCobras, np.nan + 1j * np.nan)
-            return None
-        r = row.iloc[0]
-        match = db.query_dataframe(
-            'SELECT cobra_id, pfi_center_x_mm AS x, pfi_center_y_mm AS y FROM cobra_match '
-            'WHERE mcs_frame_id = :frameId AND spot_id >= 0',
-            params=dict(frameId=int(r.mcs_frame_id)))
-        matched = np.full(self.model.nCobras, np.nan + 1j * np.nan)
-        ids = match.cobra_id.to_numpy().astype(int)
-        good = (ids >= 1) & (ids <= self.model.nCobras)
-        matched[ids[good] - 1] = (match.x.to_numpy() + 1j * match.y.to_numpy())[good]
-        self.frameId, self.takenAt = int(r.mcs_frame_id), r.taken_at
-        self.transform = PolyTransform(r.coeff_x, r.coeff_y, r.poly_order)
-        self._matched = matched
-        return self.frameId
+    Returns
+    -------
+    `PolyTransform` (model frame -> frame of the home reference), `None` unless `frameId` is a validated
+    home reference of the model.
+    """
+    row = db.query_dataframe('SELECT poly_order, coeff_x, coeff_y FROM mcs_home_reference '
+                             'WHERE mcs_frame_id = :frameId AND calib_model = :name AND validated',
+                             params=dict(frameId=int(frameId), name=calibModelName(model)))
+    if not len(row):
+        return None
+    r = row.iloc[0]
+    return PolyTransform(r.coeff_x, r.coeff_y, r.poly_order)
 
-    def age(self, now):
-        """Time since the reference was taken, `None` without one; `now` in the convention of
-        ``mcs_exposure.taken_at``."""
-        return None if self.takenAt is None else now - self.takenAt
 
-    def toReference(self, z):
-        """Positions in the frame of the model's centres (mm) mapped into the reference frame."""
-        return np.array(z, dtype=complex) if self.transform is None else self.transform(z)
+def carryModel(model, db, frameId):
+    """Carry the model into the frame of the validated home reference `frameId`
+    (`ics.cobraCharmer.pfiDesign.PFIDesign.setHomeReference`).
 
-    def matchedPositions(self):
-        """Every cobra's fibre position measured in the reference frame (mm), per cobra; NaN where it was not
-        matched or without a reference."""
-        return self._matched.copy()
+    Parameters
+    ----------
+    model : `ics.cobraCharmer.pfiDesign.PFIDesign`
+    db : as for `readHomeReference`
+    frameId : `int`
 
-    def centers(self):
-        """Cobra centres (mm), per cobra."""
-        return self.toReference(self.model.centers)
-
-    def fiberReference(self):
-        """Home position of every fibre (mm), per cobra; NaN without a FIBER_REFERENCE."""
-        return self.toReference(np.where(self.model.hasFiberReference, self.model.fiberReference, np.nan))
-
-    def parkedPositions(self):
-        """Where each non-working cobra's fibre is parked (mm), per cobra; NaN for working cobras.
-
-        Its position at the reference frame when matched there, else its mapped Geometry_center, else NaN.
-        """
-        out = np.where(self.model.hasGeomCenter, self.toReference(self.model.geoCenters), np.nan + 1j * np.nan)
-        out = np.where(np.isfinite(self._matched), self._matched, out)
-        out[(self.model.status & self.model.COBRA_OK_MASK) != 0] = np.nan
-        return out
+    Raises
+    ------
+    `ValueError` when `frameId` is not a validated home reference of the model or its transform is refused; the
+    model is then left as it was.
+    """
+    transform = readHomeReference(db, model, frameId)
+    if transform is None:
+        raise ValueError(f'frame {frameId} is not a validated home reference of {calibModelName(model)}')
+    model.setHomeReference(transform)

@@ -90,36 +90,54 @@ def testIdentifyRejectsPartialHome():
 
 
 class FakeDb:
-    def __init__(self, ref, match):
-        self.ref, self.match = ref, match
+    """Answers every query with `ref`; records the queries."""
+
+    def __init__(self, ref):
+        self.ref, self.sql, self.params = ref, [], []
 
     def query_dataframe(self, sql, params=None):
-        return self.ref if 'mcs_home_reference' in sql else self.match
+        self.sql.append(sql)
+        self.params.append(params)
+        return self.ref
 
 
-def testHomeReference():
+def referenceRow(T):
+    return pd.DataFrame(dict(poly_order=[2], coeff_x=[list(T.coeffX)], coeff_y=[list(T.coeffY)]))
+
+
+NO_ROW = pd.DataFrame(columns=['poly_order', 'coeff_x', 'coeff_y'])
+
+
+def testReadHomeReference():
     model = fakeModel(n=50)
-    model.status[[3, 4]] = 0
-    model.hasGeomCenter[[3, 4]] = True
-    model.geoCenters[[3, 4]] = model.centers[[3, 4]] + 1.0
-    home = hr.HomeReference(model)
-    assert home.name == 'ALL_20261208_03'
-
-    empty = pd.DataFrame(columns=['mcs_frame_id', 'poly_order', 'coeff_x', 'coeff_y', 'taken_at'])
-    assert home.refresh(FakeDb(empty, None)) is None
-    np.testing.assert_allclose(home.centers(), model.centers)
-    np.testing.assert_allclose(home.parkedPositions()[[3, 4]], model.geoCenters[[3, 4]])
-
     T = frameMap()
-    ref = pd.DataFrame(dict(mcs_frame_id=[123400], poly_order=[2], coeff_x=[list(T.coeffX)],
-                            coeff_y=[list(T.coeffY)], taken_at=[pd.Timestamp('2026-12-09')]))
-    match = pd.DataFrame(dict(cobra_id=[1, 4], x=[1.0, 5.0], y=[2.0, 6.0]))       # cobra 1 is working
-    assert home.refresh(FakeDb(ref, match)) == 123400
-    np.testing.assert_allclose(home.centers(), T(model.centers))
-    np.testing.assert_allclose(home.fiberReference(), T(model.fiberReference))
-    parked = home.parkedPositions()
-    assert np.isnan(parked[0]) and parked[3] == 5 + 6j
-    np.testing.assert_allclose(parked[4], T(model.geoCenters[[4]])[0])
+    db = FakeDb(referenceRow(T))
+    transform = hr.readHomeReference(db, model, 123400)
+    np.testing.assert_allclose(transform(model.centers), T(model.centers))
+    assert 'validated' in db.sql[0]
+    assert db.params[0] == dict(frameId=123400, name='ALL_20261208_03')
+    assert hr.readHomeReference(FakeDb(NO_ROW), model, 123500) is None
+
+
+def testParkedPositions():
+    model = fakeModel()
+    found, notFound, noGeometry = 10, 11, 12
+    model.status[[found, notFound, noGeometry]] = 0
+    model.hasGeomCenter[[found, notFound]] = True
+    model.geoCenters[[found, notFound]] = model.fiberReference[[found, notFound]]
+    truth = model.fiberReference.copy()
+    truth[found] += 0.2                                     # pushed by a neighbour
+    spots = spotsOf(model, truth)
+    keep = np.ones(len(spots), dtype=bool)
+    keep[[notFound, noGeometry]] = False                    # their fibres are not lit
+    spots = spots[keep]
+
+    ident = hr.identify(model, spots)
+    parked = hr.parkedPositions(model, ident, spots)
+    assert parked[found] == spots[ident.spotIndex[found]]
+    np.testing.assert_allclose(parked[notFound], ident.transform(model.geoCenters[[notFound]])[0])
+    assert np.isnan(parked[noGeometry])
+    assert np.isnan(np.delete(parked, [found, notFound, noGeometry])).all()
 
 
 def testFiberReferenceRoundTrip(tmp_path):
@@ -183,26 +201,69 @@ def testParkedCobraBoundInStageB():
     assert ident.spotIndex[noRef] == noRef and ident.stage[noRef] == 2
 
 
-def testInitialTransform():
-    """A frame that drifted 0.8 mm from the model frame is found from the previous reference's transform."""
-    model = fakeModel()
-    T = frameMap()
-    previous = hr.PolyTransform(T.coeffX + np.array([0.8, 0, 0, 0, 0, 0]), T.coeffY, 2)    # x + 0.8 mm
-    spots = previous(model.fiberReference) + 0.02
-    assert hr.identify(model, spots).nMatched == 0
-    ident = hr.identify(model, spots, initial=previous)
-    assert ident.nMatched == ident.nWorking and ident.failures() == []
+def similarity(shift, rotation, scale):
+    """The PolyTransform z -> shift + scale exp(i rotation) z."""
+    c, s = 200 * scale * np.cos(rotation), 200 * scale * np.sin(rotation)
+    return hr.PolyTransform([shift.real, -s, c, 0, 0, 0], [shift.imag, c, s, 0, 0, 0], 2)
 
 
-def testMatchedPositionsAndMapping():
-    model = fakeModel(n=50)
-    home = hr.HomeReference(model)
-    assert np.isnan(home.matchedPositions()).all()
-    T = frameMap()
-    ref = pd.DataFrame(dict(mcs_frame_id=[123400], poly_order=[2], coeff_x=[list(T.coeffX)],
-                            coeff_y=[list(T.coeffY)], taken_at=[pd.Timestamp('2026-12-09')]))
-    match = pd.DataFrame(dict(cobra_id=[1, 4, 99], x=[1.0, 5.0, 0.0], y=[2.0, 6.0, 0.0]))     # 99: not a cobra
-    home.refresh(FakeDb(ref, match))
-    m = home.matchedPositions()
-    assert m[0] == 1 + 2j and m[3] == 5 + 6j and np.isnan(m[[1, 2]]).all()
-    np.testing.assert_allclose(home.toReference(model.centers[:3]), T(model.centers[:3]))
+def smallModel(tmp_path):
+    source = pathlib.Path(os.environ['PFS_INSTDATA_DIR']) / 'data/pfi/modules/ALL/ALL.xml'
+    root = ElementTree.parse(source).getroot()
+    for container in root.findall('ARM_DATA_CONTAINER')[20:]:
+        root.remove(container)
+    small = tmp_path / 'ALL_test.xml'
+    ElementTree.ElementTree(root).write(small)
+    return pfiDesign.PFIDesign(small)
+
+
+def testCarryGeometry(tmp_path):
+    model = smallModel(tmp_path)
+    xml = {name: getattr(model, name).copy() for name in model.HOME_REFERENCE_GEOMETRY}
+    centers = model.centers
+    T = similarity(0.05 - 0.03j, 2e-3, 1.0005)
+
+    model.setHomeReference(T)
+    assert model.centers is centers
+    np.testing.assert_allclose(model.centers, T(xml['centers']), atol=1e-12)
+    np.testing.assert_allclose(model.tht0, xml['tht0'] + 2e-3, atol=1e-9)
+    np.testing.assert_allclose(model.tht1, xml['tht1'] + 2e-3, atol=1e-9)
+    np.testing.assert_allclose(model.L1, xml['L1'] * 1.0005, rtol=1e-9)
+    np.testing.assert_allclose(model.L2, xml['L2'] * 1.0005, rtol=1e-9)
+    np.testing.assert_allclose(model.toCurrentFrame([1 + 2j]), T(np.array([1 + 2j])))
+
+    other = similarity(-0.02j, -1e-3, 0.9998)
+    model.setHomeReference(other)                       # from the XML, not on top of T
+    np.testing.assert_allclose(model.centers, other(xml['centers']), atol=1e-12)
+    np.testing.assert_allclose(model.L1, xml['L1'] * 0.9998, rtol=1e-9)
+
+    model.resetHomeReference()
+    for name in model.HOME_REFERENCE_GEOMETRY:
+        np.testing.assert_array_equal(getattr(model, name), xml[name])
+    assert model.homeReferenceTransform is None
+    np.testing.assert_array_equal(model.toCurrentFrame([1 + 2j]), [1 + 2j])
+    model.resetHomeReference()
+
+
+def testCarryRefusesShear(tmp_path):
+    model = smallModel(tmp_path)
+    xml = {name: getattr(model, name).copy() for name in model.HOME_REFERENCE_GEOMETRY}
+    shear = hr.PolyTransform([0, 0, 200, 0, 0, 0], [0, 200, 200 * 0.01, 0, 0, 0], 2)   # y += 0.01 x
+    with pytest.raises(ValueError, match='arm error'):
+        model.setHomeReference(shear)
+    for name in model.HOME_REFERENCE_GEOMETRY:
+        np.testing.assert_array_equal(getattr(model, name), xml[name])
+    assert model.homeReferenceTransform is None
+
+
+def testCarryModel(tmp_path):
+    model = smallModel(tmp_path)
+    xmlCenters = model.centers.copy()
+    T = similarity(0.05 - 0.03j, 2e-3, 1.0005)
+    hr.carryModel(model, FakeDb(referenceRow(T)), 123400)
+    np.testing.assert_allclose(model.centers, T(xmlCenters), atol=1e-12)
+    model.resetHomeReference()
+
+    with pytest.raises(ValueError, match='not a validated home reference'):
+        hr.carryModel(model, FakeDb(NO_ROW), 123500)
+    np.testing.assert_array_equal(model.centers, xmlCenters)
